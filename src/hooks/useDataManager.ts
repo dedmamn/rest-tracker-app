@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { Activity, Settings } from '../types';
 import { StorageManager, getDefaultSettings, mergeWithDefaultSettings } from '../utils/storage';
 import { DataMigration } from '../utils/dataMigration';
+import { ALL_DAYS_OF_WEEK, NotificationDB } from '../utils/notificationDB';
 
 interface UseDataManagerReturn {
     activities: Activity[];
@@ -21,7 +22,10 @@ interface UseDataManagerReturn {
 
 export const useDataManager = (): UseDataManagerReturn => {
     const [activities, setActivities] = useState<Activity[]>([]);
-    const [settings, setSettings] = useState<Settings>(() => getDefaultSettings());
+    const [settings, setSettings] = useState<Settings>(() => ({
+        ...getDefaultSettings(),
+        reminderDays: ALL_DAYS_OF_WEEK.slice()
+    }));
     const [isInitialized, setIsInitialized] = useState(false);
     const skipNextSaveRef = useRef(false);
 
@@ -34,11 +38,21 @@ export const useDataManager = (): UseDataManagerReturn => {
             DataMigration.showOldDataInfo();
             loadedData = DataMigration.migrateAllData();
         }
-
         if (loadedData) {
             skipNextSaveRef.current = true;
             setActivities(loadedData.activities);
-            setSettings(mergeWithDefaultSettings(loadedData.settings));
+            const baseMerged = mergeWithDefaultSettings(loadedData.settings);
+            const mergedSettings: Settings = {
+                ...baseMerged,
+                reminderDays:
+                    baseMerged.reminderDays && baseMerged.reminderDays.length > 0
+                        ? baseMerged.reminderDays
+                        : ALL_DAYS_OF_WEEK.slice()
+            };
+            setSettings(mergedSettings);
+            NotificationDB.syncSnapshot(loadedData.activities, mergedSettings).catch((error) => {
+                console.warn('Не удалось синхронизировать IndexedDB при загрузке:', error);
+            });
         }
 
         setIsInitialized(true);
@@ -54,6 +68,9 @@ export const useDataManager = (): UseDataManagerReturn => {
         }
 
         StorageManager.saveData(activities, settings);
+        NotificationDB.syncSnapshot(activities, settings).catch((error) => {
+            console.warn('Не удалось обновить снимок уведомлений в IndexedDB:', error);
+        });
         StorageManager.createSmartBackup(activities, settings);
     }, [activities, settings, isInitialized]);
 
@@ -97,6 +114,9 @@ export const useDataManager = (): UseDataManagerReturn => {
     // Очистка всех данных
     const clearAllData = useCallback(() => {
         StorageManager.clearAllData();
+        NotificationDB.clear().catch((error) => {
+            console.warn('Не удалось очистить IndexedDB:', error);
+        });
         setActivities([]);
         setSettings(getDefaultSettings());
     }, []);

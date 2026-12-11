@@ -29,11 +29,29 @@ export interface Recurrence {
     endDate?: Date;
 }
 
+export interface PushSettings {
+    pushRelayUrl?: string; // Опциональный URL Push Worker (переопределяет REACT_APP_PUSH_RELAY_URL)
+    vapidPublicKey?: string; // Кэшированный публичный VAPID-ключ
+    subscriptionId?: string; // Анонимный ID подписки на воркере (SHA-256 префикс/хеш)
+    lastSyncedAt?: string; // ISO-строка последней успешной синхронизации с воркером
+}
+
+export interface NotificationCapabilities {
+    notificationSupported: boolean;
+    serviceWorkerSupported: boolean;
+    pushSupported: boolean;
+    isIOS: boolean;
+    isStandalone: boolean;
+    requiresHomeScreenForPush: boolean;
+}
+
 export interface Settings {
     notificationsEnabled: boolean;
     theme: 'light' | 'dark';
     defaultActivityDuration: number;
     reminderTime?: string; // время напоминания в формате HH:MM
+    reminderDays?: number[]; // дни недели 0-6 (0 - воскресенье)
+    pushSettings?: PushSettings;
     testSettings: TestSettings;
 }
 

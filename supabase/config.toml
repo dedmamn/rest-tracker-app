@@ -1,0 +1,4 @@
+project_id = "rest-tracker-app"
+
+[functions.push-relay]
+verify_jwt = false

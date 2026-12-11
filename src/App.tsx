@@ -28,7 +28,9 @@ const App = () => {
         createBackup
     } = useDataManager();
 
-    const { getNotificationStatus } = useNotifications({ settings });
+    // Инициализация системы уведомлений
+    const notificationControl = useNotifications({ settings, setSettings });
+    const { getNotificationStatus } = notificationControl;
 
     const {
         isTestModalOpen,
@@ -163,6 +165,7 @@ const App = () => {
                                         testHistory={testHistory}
                                         onOpenTest={openTestModal}
                                         onOpenTestResult={openResultsModal}
+                                        notificationControl={notificationControl}
                                     />
                                 }
                             />

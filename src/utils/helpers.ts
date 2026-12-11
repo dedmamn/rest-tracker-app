@@ -1,7 +1,16 @@
 // Утилиты для работы с активностями, уведомлениями и PWA
-import { Activity, ActivityType } from '../types';
+import { Activity, ActivityType, NotificationCapabilities, Settings } from '../types';
 import { PREDEFINED_ACTIVITIES } from '../data/predefinedActivities';
+import {
+    ALL_DAYS_OF_WEEK,
+    NotificationDB,
+    NotificationDeliverySource,
+    buildReminderPayload,
+    formatLocalDateKey,
+    serializeActivitiesForSnapshot
+} from './notificationDB';
 import { StorageManager } from './storage';
+import { getActiveServiceWorkerRegistration } from './pushRelayClient';
 
 export const formatDate = (date: Date): string => {
     return date.toLocaleDateString('ru-RU', {
@@ -162,12 +171,13 @@ const getPublicAssetPath = (assetName: string): string => {
 
 export class NotificationManager {
     private static notificationIntervals: { [key: string]: number } = {};
+    private static nextReminderTimestamp: number | null = null;
 
     static isSupported(): boolean {
         return typeof window !== 'undefined' && 'Notification' in window;
     }
 
-    // Запрос разрешения на уведомления
+    // Запрос разрешения на уведомления (вызывать только по действию пользователя)
     static async requestPermission(): Promise<boolean> {
         if (!this.isSupported()) {
             return false;
@@ -185,49 +195,84 @@ export class NotificationManager {
         return false;
     }
 
-    // Отправка уведомления (предпочтительно через Service Worker для PWA)
-    static async sendNotification(title: string, options?: NotificationOptions): Promise<void> {
-        const hasPermission = await this.requestPermission();
-        if (!hasPermission) return;
+    // Отправка уведомления через ServiceWorkerRegistration.showNotification с фолбэком
+    static async sendNotification(
+        title: string,
+        options?: NotificationOptions,
+        allowPermissionPrompt: boolean = false
+    ): Promise<boolean> {
+        if (!this.isSupported()) {
+            return false;
+        }
 
-        const notificationOptions: NotificationOptions = {
-            icon: getPublicAssetPath('icon-192x192.png'),
-            badge: getPublicAssetPath('icon-192x192.png'),
+        let hasPermission = Notification.permission === 'granted';
+        if (!hasPermission && allowPermissionPrompt && Notification.permission !== 'denied') {
+            hasPermission = await this.requestPermission();
+        }
+
+        if (!hasPermission) {
+            return false;
+        }
+
+        const defaultIcon = getPublicAssetPath('icon-192x192.png');
+        const mergedOptions: NotificationOptions = {
+            icon: defaultIcon,
+            badge: defaultIcon,
             ...options
         };
 
-        if ('serviceWorker' in navigator) {
+        let registration: ServiceWorkerRegistration | null = null;
+        if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
             try {
-                const registration = await navigator.serviceWorker.getRegistration();
-                if (registration) {
-                    await registration.showNotification(title, notificationOptions);
-                    return;
+                registration = (await navigator.serviceWorker.getRegistration()) || null;
+                if (!registration) {
+                    registration = await getActiveServiceWorkerRegistration(1500);
                 }
             } catch (error) {
-                console.warn('Не удалось отправить уведомление через Service Worker, используем fallback:', error);
+                registration = null;
             }
         }
 
-        const notification = new Notification(title, notificationOptions);
-        setTimeout(() => {
-            notification.close();
-        }, 5000);
+        if (registration && typeof registration.showNotification === 'function') {
+            try {
+                await registration.showNotification(title, mergedOptions);
+                return true;
+            } catch (error) {
+                console.warn('Не удалось показать уведомление через Service Worker:', error);
+            }
+        }
+
+        try {
+            new Notification(title, mergedOptions);
+            return true;
+        } catch (error) {
+            console.error('Ошибка показа уведомления:', error);
+            return false;
+        }
     }
 
     // Напоминание об активности
     static async sendActivityReminder(activityTitle: string): Promise<void> {
-        await this.sendNotification('Напоминание об отдыхе', {
-            body: `Время для: ${activityTitle}`,
-            tag: 'activity-reminder'
-        });
+        await this.sendNotification(
+            'Напоминание о отдыхе',
+            {
+                body: `Время для: ${activityTitle}`,
+                tag: 'activity-reminder'
+            },
+            true
+        );
     }
 
     // Уведомление о резервной копии
     static async sendBackupReminder(): Promise<void> {
-        await this.sendNotification('Рекомендуется создать резервную копию', {
-            body: 'Создайте резервную копию ваших данных для безопасности',
-            tag: 'backup-reminder'
-        });
+        await this.sendNotification(
+            'Рекомендуется создать резервную копию',
+            {
+                body: 'Создайте резервную копию ваших данных для безопасности',
+                tag: 'backup-reminder'
+            },
+            false
+        );
     }
 
     private static parseReminderTime(reminderTime: string): { hours: number; minutes: number } | null {
@@ -241,8 +286,12 @@ export class NotificationManager {
         return { hours, minutes };
     }
 
-    // Планирование ежедневных уведомлений (в рамках активной сессии)
-    static scheduleDaily(reminderTime: string): void {
+    // Планирование ежедневных страховочных уведомлений (когда вкладка/PWA открыта)
+    static scheduleDaily(
+        reminderTime: string,
+        reminderDays?: number[],
+        hasWebPush: boolean = false
+    ): void {
         this.clearScheduled();
 
         const parsed = this.parseReminderTime(reminderTime);
@@ -250,56 +299,184 @@ export class NotificationManager {
 
         const { hours, minutes } = parsed;
 
-        const getNextReminderDelay = (): number => {
-            const now = new Date();
-            const reminderDate = new Date();
-            reminderDate.setHours(hours, minutes, 0, 0);
+        const allowedDays =
+            Array.isArray(reminderDays) && reminderDays.length > 0
+                ? reminderDays.slice()
+                : ALL_DAYS_OF_WEEK.slice();
+        const graceMs = hasWebPush ? 2 * 60 * 1000 : 0;
 
-            if (reminderDate <= now) {
-                reminderDate.setDate(reminderDate.getDate() + 1);
+        const getNextDelay = (): { delayMs: number; nextRunAt: number } => {
+            const now = new Date();
+            for (let offset = 0; offset <= 7; offset++) {
+                const candidate = new Date(
+                    now.getFullYear(),
+                    now.getMonth(),
+                    now.getDate() + offset,
+                    hours,
+                    minutes,
+                    0,
+                    0
+                );
+
+                if (allowedDays.indexOf(candidate.getDay()) === -1) {
+                    continue;
+                }
+
+                const triggerAt = candidate.getTime() + graceMs;
+                if (triggerAt > now.getTime()) {
+                    return {
+                        delayMs: triggerAt - now.getTime(),
+                        nextRunAt: triggerAt
+                    };
+                }
             }
 
-            return reminderDate.getTime() - now.getTime();
+            const fallbackTime = now.getTime() + 24 * 60 * 60 * 1000;
+            return {
+                delayMs: 24 * 60 * 60 * 1000,
+                nextRunAt: fallbackTime
+            };
         };
 
-        const sendReminder = () => {
-            this.sendDailyReminder();
+        const scheduleNext = () => {
+            const { delayMs, nextRunAt } = getNextDelay();
+            this.nextReminderTimestamp = nextRunAt;
+
             this.notificationIntervals['daily'] = window.setTimeout(() => {
-                sendReminder();
-            }, 24 * 60 * 60 * 1000);
+                this.sendDailyReminder('foreground-timer').finally(() => {
+                    scheduleNext();
+                });
+            }, delayMs);
         };
 
-        this.notificationIntervals['daily'] = window.setTimeout(() => {
-            sendReminder();
-        }, getNextReminderDelay());
+        scheduleNext();
+        console.log(`📅 Ежедневные напоминания запланированы на ${reminderTime}${hasWebPush ? ' (+2 мин страховка поверх Web Push)' : ''}`);
     }
 
-    // Отправка ежедневного напоминания
-    static async sendDailyReminder(): Promise<void> {
-        const hasPermission = await this.requestPermission();
-        if (!hasPermission) return;
+    // Отправка ежедневного напоминания с дедупликацией по локальному дню
+    static async sendDailyReminder(source: NotificationDeliverySource = 'test'): Promise<boolean> {
+        if (typeof window === 'undefined' || !('Notification' in window)) {
+            return false;
+        }
+
+        const isTest = source === 'test';
+        if (isTest) {
+            const hasPermission = await this.requestPermission();
+            if (!hasPermission) return false;
+        } else if (Notification.permission !== 'granted') {
+            return false;
+        }
 
         try {
-            const appData = StorageManager.loadData();
-            const activeActivities = appData?.activities?.filter(activity => activity.isActive) || [];
+            const now = new Date();
+            const todayKey = formatLocalDateKey(now);
 
-            if (activeActivities.length === 0) {
-                await this.sendNotification('Время отдыха!', {
-                    body: 'Не забудьте запланировать активности для отдыха сегодня',
-                    tag: 'daily-reminder',
-                    requireInteraction: true
-                });
-            } else {
-                const randomActivity = activeActivities[Math.floor(Math.random() * activeActivities.length)];
-                await this.sendNotification('Время отдыха!', {
-                    body: `Рекомендуемая активность: ${randomActivity.name}`,
-                    tag: 'daily-reminder',
-                    requireInteraction: true
-                });
+            if (!isTest) {
+                const deliveryLog = await NotificationDB.getDeliveryLog();
+                if (deliveryLog && deliveryLog.lastDeliveredDate === todayKey) {
+                    return false;
+                }
             }
+
+            let snapshot = await NotificationDB.getSnapshot();
+            if (!snapshot) {
+                const localData = StorageManager.loadData();
+                if (localData) {
+                    snapshot = {
+                        updatedAt: Date.now(),
+                        notificationsEnabled: localData.settings.notificationsEnabled,
+                        reminderTime: localData.settings.reminderTime,
+                        reminderDays: localData.settings.reminderDays || ALL_DAYS_OF_WEEK.slice(),
+                        activities: serializeActivitiesForSnapshot(localData.activities || [])
+                    };
+                }
+            }
+
+            const payload = buildReminderPayload(snapshot, now);
+            const basePath = process.env.PUBLIC_URL || '';
+
+            const shown = await this.sendNotification(
+                payload.title,
+                {
+                    body: payload.body,
+                    tag: isTest ? 'test-reminder' : 'daily-reminder',
+                    requireInteraction: !isTest,
+                    data: {
+                        url: `${basePath}/`,
+                        activityId: payload.activityId
+                    }
+                } as NotificationOptions,
+                isTest
+            );
+
+            if (shown && !isTest) {
+                await NotificationDB.markDelivered(source, payload.activityId, now);
+            }
+
+            return shown;
         } catch (error) {
             console.error('Ошибка при отправке ежедневного напоминания:', error);
+            return false;
         }
+    }
+
+    // Догоняющее напоминание при открытии приложения, если устройство было офлайн/выключено в момент пуша
+    static async checkMissedReminder(settings: Settings, now: Date = new Date()): Promise<boolean> {
+        if (!settings.notificationsEnabled || !settings.reminderTime) {
+            return false;
+        }
+
+        if (
+            typeof window === 'undefined' ||
+            !('Notification' in window) ||
+            Notification.permission !== 'granted'
+        ) {
+            return false;
+        }
+
+        const allowedDays =
+            Array.isArray(settings.reminderDays) && settings.reminderDays.length > 0
+                ? settings.reminderDays
+                : ALL_DAYS_OF_WEEK;
+
+        if (allowedDays.indexOf(now.getDay()) === -1) {
+            return false;
+        }
+
+        const parts = settings.reminderTime.split(':');
+        const targetHours = Number(parts[0]);
+        const targetMinutes = Number(parts[1]);
+        if (isNaN(targetHours) || isNaN(targetMinutes)) {
+            return false;
+        }
+
+        const currentMinutes = now.getHours() * 60 + now.getMinutes();
+        const scheduledMinutes = targetHours * 60 + targetMinutes;
+        if (currentMinutes < scheduledMinutes) {
+            return false;
+        }
+
+        const todayKey = formatLocalDateKey(now);
+        const deliveryLog = await NotificationDB.getDeliveryLog();
+        if (deliveryLog && deliveryLog.lastDeliveredDate === todayKey) {
+            return false;
+        }
+
+        const snapshot = await NotificationDB.getSnapshot();
+        if (snapshot && Array.isArray(snapshot.activities)) {
+            const hasCompletedToday = snapshot.activities.some((activity) =>
+                Array.isArray(activity.completedDatesISO) &&
+                activity.completedDatesISO.some((iso) => {
+                    const completedDate = new Date(iso);
+                    return !isNaN(completedDate.getTime()) && formatLocalDateKey(completedDate) === todayKey;
+                })
+            );
+            if (hasCompletedToday) {
+                return false;
+            }
+        }
+
+        return this.sendDailyReminder('catch-up');
     }
 
     // Очистка запланированных уведомлений
@@ -310,6 +487,7 @@ export class NotificationManager {
             }
         });
         this.notificationIntervals = {};
+        this.nextReminderTimestamp = null;
     }
 
     // Проверка статуса уведомлений
@@ -327,6 +505,9 @@ export class NotificationManager {
             supported,
             permission: supported ? Notification.permission : 'denied',
             scheduled: activeReminders.length > 0,
+            nextReminder: this.nextReminderTimestamp
+                ? new Date(this.nextReminderTimestamp).toLocaleString('ru-RU')
+                : undefined,
             activeReminders
         };
     }
@@ -356,17 +537,54 @@ export class NotificationManager {
 
 export class PWAManager {
     static isPWA(): boolean {
+        if (typeof window === 'undefined') return false;
         return window.matchMedia('(display-mode: standalone)').matches ||
             (window.navigator as any).standalone === true ||
             document.referrer.includes('android-app://');
     }
 
     static isServiceWorkerSupported(): boolean {
-        return 'serviceWorker' in navigator;
+        return typeof navigator !== 'undefined' && 'serviceWorker' in navigator;
     }
 
+    // Определение возможностей текущей платформы для уведомлений и Push
+    static getCapabilities(): NotificationCapabilities {
+        const notificationSupported = typeof window !== 'undefined' && 'Notification' in window;
+        const serviceWorkerSupported = this.isServiceWorkerSupported();
+        const pushSupported =
+            serviceWorkerSupported && typeof window !== 'undefined' && 'PushManager' in window;
+
+        const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+        const platform = typeof navigator !== 'undefined' ? navigator.platform : '';
+        const maxTouchPoints =
+            typeof navigator !== 'undefined' ? navigator.maxTouchPoints || 0 : 0;
+        const isIOS =
+            /iPad|iPhone|iPod/.test(ua) || (platform === 'MacIntel' && maxTouchPoints > 1);
+        const isStandalone = this.isPWA();
+
+        return {
+            notificationSupported,
+            serviceWorkerSupported,
+            pushSupported,
+            isIOS,
+            isStandalone,
+            requiresHomeScreenForPush: isIOS && !isStandalone
+        };
+    }
+
+    // Регистрация Service Worker
     static async registerServiceWorker(): Promise<ServiceWorkerRegistration | null> {
         if (!this.isServiceWorkerSupported()) {
+            return null;
+        }
+
+        const isAllowedProtocolOrHost =
+            typeof window !== 'undefined' &&
+            (window.location.protocol === 'https:' ||
+                window.location.hostname === 'localhost' ||
+                window.location.hostname === '127.0.0.1');
+
+        if (!isAllowedProtocolOrHost) {
             return null;
         }
 
@@ -379,7 +597,7 @@ export class PWAManager {
     }
 
     static canInstall(): boolean {
-        return 'beforeinstallprompt' in window;
+        return typeof window !== 'undefined' && 'beforeinstallprompt' in window;
     }
 }
 
