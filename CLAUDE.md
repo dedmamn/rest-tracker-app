@@ -20,15 +20,15 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ### PWA (Progressive Web App)
 Это приложение разработано как PWA с полной поддержкой офлайн-режима:
-- Service Worker в `public/sw.js` для кэширования
+- Service Worker в `public/service-worker.js` для кэширования (app shell + `/static/` + fallback на `index.html`)
 - Manifest в `public/manifest.json` для установки приложения
-- Развертывание на GitHub Pages с basename="/rest-tracker-app"
+- Развертывание на GitHub Pages по кастомному домену `https://rest.vsoznanie.ru/` (корневой путь `/`)
 
 ### Технологический стек
 - **React 18** с TypeScript
 - **Material-UI (MUI)** для компонентов интерфейса
-- **React Router** для навигации с basename="/rest-tracker-app"
-- **localStorage** + кастомное хранилище в `utils/enhancedStorage.ts`
+- **React Router** для навигации (с `PUBLIC_URL` basename для поддержки кастомного домена `/` и subpath при необходимости)
+- **localStorage** через `StorageManager` (`src/utils/storage.ts`) и `DataMigration` (`src/utils/dataMigration.ts`)
 
 ### Структура данных
 Основные типы в `src/types/index.ts`:
@@ -45,18 +45,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 **Важно:** Всегда десериализуйте даты при загрузке из localStorage: `new Date(dateString)`
 
 ### Система хранения данных
-Трехуровневая система хранения:
-1. **`EnhancedStorage`** в `utils/enhancedStorage.ts` - базовый слой
-   - Префикс ключей: `rest-tracker-{key}`
-   - Обертка данных с метаданными: `{ data, timestamp, version: '1.0.0' }`
-   - Методы: `save()`, `load<T>()`, `remove()`, `clear()`, `export()`, `import()`
-2. **`StorageManager`** в `utils/storage.ts` - уровень приложения
-   - Статический класс с предопределенными ключами: `data`, `backup`, `migrations`
-   - `saveData(activities, settings)` - основной метод сохранения
+Двухуровневая система хранения:
+1. **`StorageManager`** в `utils/storage.ts` - уровень приложения
+   - Ключи: `rest-tracker-data`, `rest-tracker-backup`
+   - `saveData(activities, settings)` - основной метод сохранения с сериализацией всех дат (включая `testHistory[].completedAt`)
    - `createSmartBackup()` - логика автосохранения (раз в день, 22:00-23:59)
-   - `loadData()` возвращает `{ activities: Activity[]; settings: Settings } | null`
-3. **`DataMigration`** в `utils/dataMigration.ts` - уровень миграции
-   - Обнаруживает старые ключи: `restTracker`, `rest-tracker-activities`, и т.д.
+   - `loadData()`, `loadBackup()`, `importData()`, `exportData()` - загрузка, экспорт и импорт с десериализацией дат
+2. **`DataMigration`** в `utils/dataMigration.ts` - уровень миграции
+   - Обнаруживает старые ключи: `restTracker`, `restTracker_backup`, `rest-tracker-activities`, `rest-tracker-settings`
    - Выбирает лучшие данные по алгоритму подсчета очков
    - Автоматически запускается при первой загрузке, если новое хранилище пустое
    - Вызовите `DataMigration.hasOldData()` перед попытками миграции
@@ -92,7 +88,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ### Адаптивный дизайн
 - Mobile-first подход
-- Стили в `styles/`: global.css, responsive.css, mobile-fixes.css, pwa.css
+- Стили в `styles/`: `global.css`, `responsive.css`
 - Нижняя навигация для мобильных устройств (MUI `BottomNavigation`)
 - Все страницы используют `Container maxWidth="sm"` для согласования mobile-first дизайна
 - Поддержка темной/светлой темы
@@ -105,9 +101,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Особенности разработки
 
 ### PWA конфигурация
-- Приложение работает с GitHub Pages по пути `/rest-tracker-app/`
-- Router настроен с basename="/rest-tracker-app"
-- Все пути в manifest.json используют этот префикс
+- Приложение развертывается на `https://rest.vsoznanie.ru/` (корень `/`)
+- Router берет `basename` из `process.env.PUBLIC_URL` (пустая строка в корневом деплое)
+- Пути в `manifest.json` и регистрация Service Worker используют корень `/` (`%PUBLIC_URL%/service-worker.js`)
 
 ### Система миграции данных
 - **DataMigration** класс автоматически мигрирует данные из старых ключей localStorage
@@ -145,14 +141,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **Data** (`src/data/`) - Статические данные: `predefinedActivities.ts`, `testData.ts`
 - **Components** (`src/components/`) - Переиспользуемые компоненты
 - **Pages** (`src/pages/`) - Страницы приложения
-- **Styles** (`src/styles/`) - Глобальные CSS файлы: `global.css`, `responsive.css`, `mobile-fixes.css`, `pwa.css`
-
-### Стилизация
-- **Основной**: MUI `ThemeProvider` с переключением темы на основе `settings.theme`
-- **Глобальный CSS**: `styles/global.css` - базовые стили и CSS переменные
-- **Адаптивный**: `styles/responsive.css` - media queries для мобильных/планшетов/десктопа
-- **Исправления для мобильных**: `styles/mobile-fixes.css` - специфичные хаки для iOS Safari
-- **PWA стили**: `styles/pwa.css` - стили для установки приложения и офлайн баннера
+- **Styles** (`src/styles/`) - Глобальные CSS файлы: `global.css`, `responsive.css`
 
 ### Стиль кода
 - **Интерфейсы вместо типов** для моделей данных
@@ -178,9 +167,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ### Модификация схемы хранения
 1. Обновите интерфейсы в [types/index.ts](src/types/index.ts)
-2. Увеличьте версию в `EnhancedStorage` (текущая `1.0.0`)
-3. Добавьте логику миграции в `DataMigration` при критических изменениях
-4. Протестируйте с `testLocalStorage()` в dev-режиме
+2. Увеличьте версию в `StorageManager` (`src/utils/storage.ts`, текущая `1.0.0`)
+3. Добавьте логику миграции в `StorageManager` / `DataMigration` при критических изменениях
+4. Протестируйте с `npm test` и `testLocalStorage()` в dev-режиме
 
 ### Добавление вопросов теста
 1. Обновите `testData.ts` с новыми вопросами
@@ -191,7 +180,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 1. Измените стратегию кэширования или URL в `service-worker.js`
 2. Обновите `manifest.json` для ярлыков, иконок или метаданных
 3. Протестируйте с хуком `usePWA` для установки и обнаружения офлайн режима
-4. Помните: всем URL нужен префикс `/rest-tracker-app/` в production
+4. Убедитесь, что пути соответствуют `PUBLIC_URL` (для `https://rest.vsoznanie.ru/` это корень `/`)
 
 ## Критические моменты
 

@@ -5,21 +5,32 @@ const NOTIFICATION_STORE_NAME = 'state';
 
 function getBasePath() {
   try {
-    return new URL(self.registration.scope).pathname.replace(/\/$/, '');
+    return new URL('./', self.registration.scope).pathname.replace(/\/$/, '');
   } catch (e) {
     return '';
   }
 }
 
-function getUrlsToCache() {
-  const basePath = getBasePath();
-  return [
-    basePath + '/',
-    basePath + '/manifest.json',
-    'https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&display=swap',
-    'https://fonts.googleapis.com/icon?family=Material+Icons'
-  ];
-}
+const SCOPE_PATH = getBasePath();
+
+const APP_SHELL_URLS = [
+  `${SCOPE_PATH}/`,
+  `${SCOPE_PATH}/index.html`,
+  `${SCOPE_PATH}/manifest.json`,
+  `${SCOPE_PATH}/favicon.ico`,
+  `${SCOPE_PATH}/favicon.svg`,
+  `${SCOPE_PATH}/icon-192x192.png`,
+  `${SCOPE_PATH}/icon-512x512.png`
+];
+
+const isStaticAssetRequest = (url) => {
+  return (
+    url.pathname.includes('/static/') ||
+    /\.(?:js|css|png|jpg|jpeg|svg|ico|woff2?|ttf|json)$/i.test(url.pathname) ||
+    url.hostname.includes('fonts.googleapis.com') ||
+    url.hostname.includes('fonts.gstatic.com')
+  );
+};
 
 function pad2(value) {
   return value < 10 ? '0' + value : String(value);
@@ -226,122 +237,115 @@ function urlBase64ToUint8Array(base64String) {
 }
 
 // Установка Service Worker
-self.addEventListener('install', function(event) {
-  console.log('Service Worker: Установка');
-  var urlsToCache = getUrlsToCache();
-
+self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then(function(cache) {
-        console.log('Service Worker: Кеширование файлов');
-        return cache.addAll(urlsToCache.map(function(url) {
-          return new Request(url, {
-            mode: 'no-cors',
-            cache: 'reload'
-          });
-        })).catch(function(error) {
-          console.warn('Service Worker: Ошибка кеширования некоторых файлов:', error);
-          return Promise.all(
-            urlsToCache.map(function(url) {
-              return cache.add(url).catch(function(err) {
-                console.warn('Не удалось кешировать ' + url + ':', err);
-              });
-            })
-          );
-        });
-      })
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.all(
+        APP_SHELL_URLS.map((url) =>
+          cache.add(new Request(url, { cache: 'reload' })).catch(() => undefined)
+        )
+      )
+    )
   );
-
   self.skipWaiting();
 });
 
-// Активация Service Worker
-self.addEventListener('activate', function(event) {
-  console.log('Service Worker: Активация');
+// Активация Service Worker и удаление устаревших кэшей
+self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then(function(cacheNames) {
-      return Promise.all(
-        cacheNames.map(function(cacheName) {
+    caches.keys().then((cacheNames) =>
+      Promise.all(
+        cacheNames.map((cacheName) => {
           if (cacheName !== CACHE_NAME) {
-            console.log('Service Worker: Удаление старого кеша', cacheName);
             return caches.delete(cacheName);
           }
+          return undefined;
         })
-      );
-    }).then(function() {
-      return self.clients.claim();
-    })
+      )
+    ).then(() => self.clients.claim())
   );
 });
 
-// Обработка запросов
-self.addEventListener('fetch', function(event) {
-  if (self.location.hostname === 'localhost' || self.location.hostname === '127.0.0.1') {
+// Стратегия кэширования:
+// - Навигационные запросы (HTML): Network-First с fallback на кэш (для SPA-маршрутов и офлайн)
+// - Статические ресурсы (/static/js, /static/css, иконки, шрифты): Cache-First с дозаписью в кэш
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+
+  if (request.method !== 'GET') return;
+
+  if (
+    !request.url.startsWith('http') ||
+    request.url.includes('webpack') ||
+    request.url.includes('hot-update') ||
+    request.url.includes('/ws')
+  ) {
     return;
   }
 
-  if (!event.request.url.startsWith('http') ||
-      event.request.url.includes('webpack') ||
-      event.request.url.includes('hot-update') ||
-      event.request.url.includes('/ws')) {
+  const requestUrl = new URL(request.url);
+  const isDev = requestUrl.hostname === 'localhost' || requestUrl.hostname === '127.0.0.1';
+  if (isDev && requestUrl.pathname.includes('/static/')) {
     return;
   }
 
-  var basePath = getBasePath();
-
-  event.respondWith(
-    caches.match(event.request)
-      .then(function(response) {
-        if (response) {
+  if (request.mode === 'navigate' || request.destination === 'document') {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response && response.status === 200) {
+            const responseToCache = response.clone();
+            caches.open(CACHE_NAME).then((cache) => {
+              cache.put(`${SCOPE_PATH}/index.html`, responseToCache);
+            });
+          }
           return response;
-        }
-
-        return fetch(event.request).then(function(networkResponse) {
-          if (!networkResponse || networkResponse.status !== 200 || networkResponse.type !== 'basic') {
-            return networkResponse;
-          }
-
-          var url = event.request.url;
-          var shouldCache = url.includes('manifest.json') ||
-                            url.includes('icon') ||
-                            url.includes('fonts.googleapis.com') ||
-                            url === location.origin + basePath + '/';
-
-          if (shouldCache && event.request.method === 'GET') {
-            var responseToCache = networkResponse.clone();
-            caches.open(CACHE_NAME)
-              .then(function(cache) {
-                cache.put(event.request, responseToCache);
-              });
-          }
-
-          return networkResponse;
-        }).catch(function(error) {
-          var url = event.request.url;
-          if (!url.includes('gstatic.com') && !url.includes('/ws')) {
-            console.log('Service Worker: Сетевой запрос неудачен', error);
-          }
-
-          if (event.request.destination === 'document') {
-            return caches.match(basePath + '/').then(function(cachedPage) {
-              return cachedPage || new Response('Приложение недоступно офлайн', {
+        })
+        .catch(() =>
+          caches.match(`${SCOPE_PATH}/index.html`).then((cached) =>
+            cached ||
+            caches.match(`${SCOPE_PATH}/`).then((rootCached) =>
+              rootCached ||
+              new Response('Приложение недоступно офлайн', {
                 status: 503,
                 statusText: 'Service Unavailable',
-                headers: new Headers({
-                  'Content-Type': 'text/html; charset=utf-8'
-                })
-              });
+                headers: new Headers({ 'Content-Type': 'text/html; charset=utf-8' })
+              })
+            )
+          )
+        )
+    );
+    return;
+  }
+
+  if (isStaticAssetRequest(requestUrl)) {
+    event.respondWith(
+      caches.match(request).then((cachedResponse) => {
+        if (cachedResponse) {
+          return cachedResponse;
+        }
+
+        return fetch(request).then((networkResponse) => {
+          const isCacheable =
+            networkResponse &&
+            (networkResponse.status === 200 || networkResponse.type === 'opaque');
+
+          if (isCacheable) {
+            const responseToCache = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => {
+              cache.put(request, responseToCache);
             });
           }
 
-          throw error;
+          return networkResponse;
         });
       })
-  );
+    );
+  }
 });
 
 // Обработка сообщений от клиента
-self.addEventListener('message', function(event) {
+self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
   }
@@ -352,7 +356,7 @@ self.addEventListener('message', function(event) {
 });
 
 // Синхронизация в фоне
-self.addEventListener('sync', function(event) {
+self.addEventListener('sync', (event) => {
   if (event.tag === 'background-sync') {
     event.waitUntil(Promise.resolve());
   }

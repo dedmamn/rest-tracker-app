@@ -1,6 +1,7 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { v4 as uuidv4 } from 'uuid';
 import { Activity, Settings } from '../types';
-import { StorageManager } from '../utils/storage';
+import { StorageManager, getDefaultSettings, mergeWithDefaultSettings } from '../utils/storage';
 import { DataMigration } from '../utils/dataMigration';
 import { ALL_DAYS_OF_WEEK, NotificationDB } from '../utils/notificationDB';
 
@@ -19,100 +20,74 @@ interface UseDataManagerReturn {
     getStorageInfo: () => { used: number; total: number; percentage: number };
 }
 
-const defaultSettings: Settings = {
-    notificationsEnabled: true,
-    theme: 'light',
-    defaultActivityDuration: 30,
-    reminderTime: '09:00',
-    reminderDays: ALL_DAYS_OF_WEEK.slice(),
-    testSettings: {
-        hasCompletedFirstTest: false,
-        showTestReminderPopup: true,
-        testHistory: []
-    }
-};
-
 export const useDataManager = (): UseDataManagerReturn => {
     const [activities, setActivities] = useState<Activity[]>([]);
-    const [settings, setSettings] = useState<Settings>(defaultSettings);
+    const [settings, setSettings] = useState<Settings>(() => ({
+        ...getDefaultSettings(),
+        reminderDays: ALL_DAYS_OF_WEEK.slice()
+    }));
+    const [isInitialized, setIsInitialized] = useState(false);
+    const skipNextSaveRef = useRef(false);
 
     // Загрузка данных при инициализации
     useEffect(() => {
         let loadedData = StorageManager.loadData();
-        
+
         // Если данных нет, пытаемся мигрировать из старых ключей
         if (!loadedData && DataMigration.hasOldData()) {
-            console.log('🔄 Обнаружены старые данные, начинаем миграцию...');
             DataMigration.showOldDataInfo();
             loadedData = DataMigration.migrateAllData();
         }
-        
         if (loadedData) {
+            skipNextSaveRef.current = true;
             setActivities(loadedData.activities);
-            // Мерджим загруженные настройки с дефолтными, чтобы гарантировать наличие всех полей
+            const baseMerged = mergeWithDefaultSettings(loadedData.settings);
             const mergedSettings: Settings = {
-                ...defaultSettings,
-                ...loadedData.settings,
+                ...baseMerged,
                 reminderDays:
-                    loadedData.settings.reminderDays && loadedData.settings.reminderDays.length > 0
-                        ? loadedData.settings.reminderDays
-                        : ALL_DAYS_OF_WEEK.slice(),
-                testSettings: {
-                    ...defaultSettings.testSettings,
-                    ...(loadedData.settings.testSettings || {})
-                }
+                    baseMerged.reminderDays && baseMerged.reminderDays.length > 0
+                        ? baseMerged.reminderDays
+                        : ALL_DAYS_OF_WEEK.slice()
             };
             setSettings(mergedSettings);
             NotificationDB.syncSnapshot(loadedData.activities, mergedSettings).catch((error) => {
                 console.warn('Не удалось синхронизировать IndexedDB при загрузке:', error);
             });
-            console.log('✅ Данные успешно загружены:', {
-                activities: loadedData.activities.length,
-                theme: mergedSettings.theme
-            });
-        } else {
-            console.log('📝 Начинаем с пустыми данными');
         }
-    }, []);
 
-    // Флаг для отслеживания инициализации
-    const [isInitialized, setIsInitialized] = useState(false);
+        setIsInitialized(true);
+    }, []);
 
     // Автоматическое сохранение при изменении данных
     useEffect(() => {
-        if (isInitialized) {
-            StorageManager.saveData(activities, settings);
-            NotificationDB.syncSnapshot(activities, settings).catch((error) => {
-                console.warn('Не удалось обновить снимок уведомлений в IndexedDB:', error);
-            });
-            
-            // Умный backup (раз в день вечером)
-            StorageManager.createSmartBackup(activities, settings);
-        }
-    }, [activities, settings, isInitialized]);
+        if (!isInitialized) return;
 
-    // Устанавливаем флаг инициализации после первой загрузки
-    useEffect(() => {
-        const timer = setTimeout(() => {
-            setIsInitialized(true);
-        }, 100);
-        return () => clearTimeout(timer);
-    }, []);
+        if (skipNextSaveRef.current) {
+            skipNextSaveRef.current = false;
+            return;
+        }
+
+        StorageManager.saveData(activities, settings);
+        NotificationDB.syncSnapshot(activities, settings).catch((error) => {
+            console.warn('Не удалось обновить снимок уведомлений в IndexedDB:', error);
+        });
+        StorageManager.createSmartBackup(activities, settings);
+    }, [activities, settings, isInitialized]);
 
     // Добавление новой активности
     const addActivity = useCallback((activityData: Omit<Activity, 'id'>) => {
         const newActivity: Activity = {
             ...activityData,
-            id: Date.now().toString() + Math.random().toString(36).substr(2, 9),
+            id: uuidv4()
         };
         setActivities(prev => [...prev, newActivity]);
     }, []);
 
     // Обновление активности
     const updateActivity = useCallback((id: string, updates: Partial<Activity>) => {
-        setActivities(prev => 
-            prev.map(activity => 
-                activity.id === id 
+        setActivities(prev =>
+            prev.map(activity =>
+                activity.id === id
                     ? { ...activity, ...updates }
                     : activity
             )
@@ -133,7 +108,7 @@ export const useDataManager = (): UseDataManagerReturn => {
     const importData = useCallback((jsonString: string) => {
         const importedData = StorageManager.importData(jsonString);
         setActivities(importedData.activities);
-        setSettings(importedData.settings);
+        setSettings(mergeWithDefaultSettings(importedData.settings));
     }, []);
 
     // Очистка всех данных
@@ -143,7 +118,7 @@ export const useDataManager = (): UseDataManagerReturn => {
             console.warn('Не удалось очистить IndexedDB:', error);
         });
         setActivities([]);
-        setSettings(defaultSettings);
+        setSettings(getDefaultSettings());
     }, []);
 
     // Создание резервной копии

@@ -25,15 +25,21 @@ import {
 } from '@mui/icons-material';
 import { Activity, ActivityType } from '../types';
 import { ACTIVITY_TYPE_LABELS } from '../data/predefinedActivities';
+import { toggleActivityCompletionToday } from '../utils/helpers';
 import ActivityCard from '../components/ActivityCard';
 import ActivityForm from '../components/ActivityForm';
 
 interface ActivitiesProps {
     activities: Activity[];
     setActivities: React.Dispatch<React.SetStateAction<Activity[]>>;
+    defaultDuration?: number;
 }
 
-const Activities: React.FC<ActivitiesProps> = ({ activities, setActivities }) => {
+const Activities: React.FC<ActivitiesProps> = ({
+    activities,
+    setActivities,
+    defaultDuration = 30
+}) => {
     const [isFormOpen, setIsFormOpen] = useState(false);
     const [editingActivity, setEditingActivity] = useState<Activity | undefined>();
     const [activeTab, setActiveTab] = useState(0);
@@ -44,32 +50,7 @@ const Activities: React.FC<ActivitiesProps> = ({ activities, setActivities }) =>
     const [sortBy, setSortBy] = useState<'name' | 'created' | 'completed'>('created');
 
     const handleCompleteActivity = (activityId: string) => {
-        setActivities(prev => prev.map(activity => {
-            if (activity.id !== activityId) return activity;
-            
-            const today = new Date();
-            const isCompletedToday = activity.completedDates.some(date => {
-                const completedDate = new Date(date);
-                return completedDate.toDateString() === today.toDateString();
-            });
-            
-            if (isCompletedToday) {
-                // Remove today's completion
-                return {
-                    ...activity,
-                    completedDates: activity.completedDates.filter(date => {
-                        const completedDate = new Date(date);
-                        return completedDate.toDateString() !== today.toDateString();
-                    })
-                };
-            } else {
-                // Add today's completion
-                return {
-                    ...activity,
-                    completedDates: [...activity.completedDates, today]
-                };
-            }
-        }));
+        setActivities(prev => toggleActivityCompletionToday(prev, activityId));
     };
 
     const handleEditActivity = (activity: Activity) => {
@@ -83,7 +64,7 @@ const Activities: React.FC<ActivitiesProps> = ({ activities, setActivities }) =>
 
     const handleAddActivity = (newActivity: Activity) => {
         if (editingActivity) {
-            setActivities(prev => prev.map(activity => 
+            setActivities(prev => prev.map(activity =>
                 activity.id === editingActivity.id ? newActivity : activity
             ));
         } else {
@@ -97,42 +78,40 @@ const Activities: React.FC<ActivitiesProps> = ({ activities, setActivities }) =>
         setEditingActivity(undefined);
     };
 
-    // Фильтрация и сортировка активностей
     const getFilteredActivities = () => {
-        let filtered = activities.filter(activity => {
-            // Фильтр по статусу (активные/архивные)
+        const filtered = activities.filter(activity => {
             if (activeTab === 0 && !activity.isActive) return false;
             if (activeTab === 1 && activity.isActive) return false;
-            
-            // Поиск по названию и описанию
+
             if (searchQuery) {
                 const query = searchQuery.toLowerCase();
                 const matchesName = activity.name.toLowerCase().includes(query);
                 const matchesDescription = activity.description?.toLowerCase().includes(query);
                 if (!matchesName && !matchesDescription) return false;
             }
-            
-            // Фильтр по типам
+
             if (selectedTypes.length > 0 && !selectedTypes.includes(activity.type)) {
                 return false;
             }
-            
+
             return true;
         });
 
-        // Сортировка
         filtered.sort((a, b) => {
             switch (sortBy) {
                 case 'name':
                     return a.name.localeCompare(b.name);
                 case 'created':
                     return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-                case 'completed':
-                    const aLastCompleted = a.completedDates.length > 0 ? 
-                        Math.max(...a.completedDates.map(d => new Date(d).getTime())) : 0;
-                    const bLastCompleted = b.completedDates.length > 0 ? 
-                        Math.max(...b.completedDates.map(d => new Date(d).getTime())) : 0;
+                case 'completed': {
+                    const aLastCompleted = a.completedDates.length > 0
+                        ? Math.max(...a.completedDates.map(d => new Date(d).getTime()))
+                        : 0;
+                    const bLastCompleted = b.completedDates.length > 0
+                        ? Math.max(...b.completedDates.map(d => new Date(d).getTime()))
+                        : 0;
                     return bLastCompleted - aLastCompleted;
+                }
                 default:
                     return 0;
             }
@@ -146,8 +125,8 @@ const Activities: React.FC<ActivitiesProps> = ({ activities, setActivities }) =>
     const archivedActivities = activities.filter(a => !a.isActive);
 
     const toggleTypeFilter = (type: ActivityType) => {
-        setSelectedTypes(prev => 
-            prev.includes(type) 
+        setSelectedTypes(prev =>
+            prev.includes(type)
                 ? prev.filter(t => t !== type)
                 : [...prev, type]
         );
@@ -156,14 +135,14 @@ const Activities: React.FC<ActivitiesProps> = ({ activities, setActivities }) =>
     return (
         <Box sx={{ pb: 10 }}>
             {/* Заголовок с поиском */}
-            <AppBar 
-                position="sticky" 
-                color="transparent" 
+            <AppBar
+                position="sticky"
+                color="transparent"
                 elevation={0}
-                sx={{ 
+                sx={{
                     backdropFilter: 'blur(8px)',
-                    backgroundColor: (theme) => theme.palette.mode === 'dark' 
-                        ? 'rgba(18, 18, 18, 0.9)' 
+                    backgroundColor: (theme) => theme.palette.mode === 'dark'
+                        ? 'rgba(18, 18, 18, 0.9)'
                         : 'rgba(255, 255, 255, 0.9)',
                     borderBottom: (theme) => `1px solid ${theme.palette.divider}`
                 }}
@@ -174,7 +153,7 @@ const Activities: React.FC<ActivitiesProps> = ({ activities, setActivities }) =>
                             Мои активности
                         </Typography>
                         <Box>
-                            <IconButton 
+                            <IconButton
                                 onClick={(e) => setFilterAnchorEl(e.currentTarget)}
                                 color={selectedTypes.length > 0 ? 'primary' : 'default'}
                             >
@@ -185,7 +164,7 @@ const Activities: React.FC<ActivitiesProps> = ({ activities, setActivities }) =>
                             </IconButton>
                         </Box>
                     </Box>
-                    
+
                     <TextField
                         placeholder="Поиск активностей..."
                         value={searchQuery}
@@ -236,7 +215,7 @@ const Activities: React.FC<ActivitiesProps> = ({ activities, setActivities }) =>
                     <Grid container spacing={2}>
                         {filteredActivities.map(activity => (
                             <Grid item xs={12} key={activity.id}>
-                                <ActivityCard 
+                                <ActivityCard
                                     activity={activity}
                                     onComplete={handleCompleteActivity}
                                     onEdit={handleEditActivity}
@@ -252,7 +231,7 @@ const Activities: React.FC<ActivitiesProps> = ({ activities, setActivities }) =>
                                 {activeTab === 0 ? '🎯 Нет активных активностей' : '📦 Архив пуст'}
                             </Typography>
                             <Typography variant="body2" color="text.secondary">
-                                {activeTab === 0 
+                                {activeTab === 0
                                     ? 'Создайте свою первую активность отдыха'
                                     : 'Здесь будут отображаться архивированные активности'
                                 }
@@ -266,7 +245,10 @@ const Activities: React.FC<ActivitiesProps> = ({ activities, setActivities }) =>
             <Fab
                 color="primary"
                 aria-label="add"
-                onClick={() => setIsFormOpen(true)}
+                onClick={() => {
+                    setEditingActivity(undefined);
+                    setIsFormOpen(true);
+                }}
                 sx={{
                     position: 'fixed',
                     bottom: 90,
@@ -287,7 +269,7 @@ const Activities: React.FC<ActivitiesProps> = ({ activities, setActivities }) =>
                     Фильтр по типам:
                 </MenuItem>
                 {Object.entries(ACTIVITY_TYPE_LABELS).map(([type, label]) => (
-                    <MenuItem 
+                    <MenuItem
                         key={type}
                         onClick={() => toggleTypeFilter(type as ActivityType)}
                         sx={{ pl: 3 }}
@@ -320,11 +302,12 @@ const Activities: React.FC<ActivitiesProps> = ({ activities, setActivities }) =>
             </Menu>
 
             {/* Форма создания/редактирования активности */}
-            <ActivityForm 
+            <ActivityForm
                 open={isFormOpen}
                 onClose={handleCloseForm}
                 onSubmit={handleAddActivity}
                 editActivity={editingActivity}
+                defaultDuration={defaultDuration}
             />
         </Box>
     );

@@ -1,6 +1,8 @@
 // Утилита для миграции данных из старых ключей localStorage
-import { Activity, Settings } from '../types';
-import { StorageManager } from './storage';
+import { Activity, ActivityType, Settings } from '../types';
+import { StorageManager, getDefaultSettings, mergeWithDefaultSettings } from './storage';
+
+const VALID_ACTIVITY_TYPES = new Set<string>(Object.values(ActivityType));
 
 export class DataMigration {
     // Список всех возможных старых ключей
@@ -18,8 +20,6 @@ export class DataMigration {
 
     // Миграция всех старых данных
     static migrateAllData(): { activities: Activity[]; settings: Settings } | null {
-        console.log('🔄 Начинаем миграцию данных...');
-        
         let bestData: { activities: Activity[]; settings: Settings } | null = null;
         let bestScore = 0;
 
@@ -28,8 +28,6 @@ export class DataMigration {
             const data = this.extractDataFromKey(key);
             if (data) {
                 const score = this.calculateDataScore(data);
-                console.log(`📊 Ключ ${key}: ${data.activities.length} активностей, score: ${score}`);
-                
                 if (score > bestScore) {
                     bestData = data;
                     bestScore = score;
@@ -38,18 +36,15 @@ export class DataMigration {
         }
 
         if (bestData) {
-            console.log(`✅ Выбраны лучшие данные с ${bestData.activities.length} активностями`);
-            
             // Сохраняем в новом формате
             StorageManager.saveData(bestData.activities, bestData.settings);
-            
+
             // Очищаем старые ключи
             this.cleanupOldKeys();
-            
+
             return bestData;
         }
 
-        console.log('❌ Данные для миграции не найдены');
         return null;
     }
 
@@ -61,23 +56,26 @@ export class DataMigration {
 
             const data = JSON.parse(dataString);
 
-            // Разные форматы данных в разных ключах
             switch (key) {
                 case 'restTracker':
                 case 'restTracker_backup':
                     return this.extractFromRestTracker(data);
-                
-                case 'rest-tracker-activities':
+
+                case 'rest-tracker-activities': {
                     const settings = this.extractSettings();
                     return {
                         activities: this.normalizeActivities(data),
-                        settings: settings || this.getDefaultSettings()
+                        settings: mergeWithDefaultSettings(settings)
                     };
-                
+                }
+
                 case 'rest-tracker-settings':
-                    // Только настройки, активности нужно взять из другого места
-                    return null;
-                
+                    // Если активностей нет, но есть настройки — не теряем их
+                    return {
+                        activities: [],
+                        settings: mergeWithDefaultSettings(data)
+                    };
+
                 default:
                     return null;
             }
@@ -93,12 +91,12 @@ export class DataMigration {
 
         return {
             activities: this.normalizeActivities(data.activities || []),
-            settings: data.settings || this.getDefaultSettings()
+            settings: mergeWithDefaultSettings(data.settings)
         };
     }
 
     // Извлечение настроек из отдельного ключа
-    private static extractSettings(): Settings | null {
+    private static extractSettings(): Partial<Settings> | null {
         try {
             const settingsString = localStorage.getItem('rest-tracker-settings');
             if (settingsString) {
@@ -114,54 +112,52 @@ export class DataMigration {
     private static normalizeActivities(activities: any[]): Activity[] {
         if (!Array.isArray(activities)) return [];
 
-        return activities.map(activity => ({
-            id: activity.id || Date.now().toString(),
-            name: activity.name || activity.title || 'Активность',
-            type: activity.type || 'passive',
-            description: activity.description,
-            duration: activity.duration || 30,
-            createdAt: activity.createdAt ? new Date(activity.createdAt) : new Date(),
-            completedDates: (activity.completedDates || []).map((date: any) => 
-                typeof date === 'string' ? new Date(date) : date
-            ),
-            isActive: activity.isActive !== false, // по умолчанию true
-            recurrence: activity.recurrence
-        }));
+        return activities.map((activity, index) => {
+            const rawType = typeof activity.type === 'string' ? activity.type : '';
+            const type = VALID_ACTIVITY_TYPES.has(rawType)
+                ? (rawType as ActivityType)
+                : ActivityType.PASSIVE;
+
+            return {
+                id: activity.id || `${Date.now()}-${index}`,
+                name: activity.name || activity.title || 'Активность',
+                type,
+                description: activity.description,
+                duration: activity.duration || 30,
+                createdAt: activity.createdAt ? new Date(activity.createdAt) : new Date(),
+                completedDates: Array.isArray(activity.completedDates)
+                    ? activity.completedDates.map((date: unknown) =>
+                        date instanceof Date ? date : new Date(date as string)
+                    )
+                    : [],
+                isActive: activity.isActive !== false,
+                recurrence: activity.recurrence
+                    ? {
+                        ...activity.recurrence,
+                        endDate: activity.recurrence.endDate
+                            ? new Date(activity.recurrence.endDate)
+                            : undefined
+                    }
+                    : undefined
+            };
+        });
     }
 
     // Подсчет "качества" данных для выбора лучших
     private static calculateDataScore(data: { activities: Activity[]; settings: Settings }): number {
         let score = 0;
-        
-        // Очки за активности
+
         score += data.activities.length * 10;
-        
-        // Очки за выполненные активности
+
         data.activities.forEach(activity => {
             score += activity.completedDates.length * 5;
         });
-        
-        // Очки за настройки
+
         if (data.settings) {
             score += 1;
         }
-        
-        return score;
-    }
 
-    // Настройки по умолчанию
-    private static getDefaultSettings(): Settings {
-        return {
-            notificationsEnabled: true,
-            theme: 'light',
-            defaultActivityDuration: 30,
-            reminderTime: '09:00',
-            testSettings: {
-                hasCompletedFirstTest: false,
-                showTestReminderPopup: true,
-                testHistory: []
-            }
-        };
+        return score;
     }
 
     // Очистка старых ключей после миграции
@@ -169,30 +165,31 @@ export class DataMigration {
         this.OLD_KEYS.forEach(key => {
             if (localStorage.getItem(key)) {
                 localStorage.removeItem(key);
-                console.log(`🗑️ Удален старый ключ: ${key}`);
             }
         });
-        
-        // Также удаляем вспомогательные ключи
+
         localStorage.removeItem('lastBackupTime');
-        console.log('✅ Миграция завершена, старые данные очищены');
     }
 
     // Показать информацию о найденных старых данных
     static showOldDataInfo(): void {
+        if (process.env.NODE_ENV !== 'development') return;
+
         console.log('🔍 Проверка старых данных...');
-        
         this.OLD_KEYS.forEach(key => {
             const dataString = localStorage.getItem(key);
             if (dataString) {
                 try {
                     const data = JSON.parse(dataString);
-                    const size = dataString.length;
-                    console.log(`📦 ${key}: ${size} байт`, data);
-                } catch (e) {
+                    console.log(`📦 ${key}: ${dataString.length} байт`, data);
+                } catch {
                     console.log(`📦 ${key}: некорректные данные`);
                 }
             }
         });
+    }
+
+    static getDefaultSettings(): Settings {
+        return getDefaultSettings();
     }
 }

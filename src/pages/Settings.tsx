@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
     Box,
     Typography,
@@ -20,6 +20,7 @@ import {
     DialogActions,
     List,
     ListItem,
+    ListItemButton,
     ListItemIcon,
     ListItemText,
     Slider,
@@ -54,9 +55,8 @@ import {
     WarningAmber
 } from '@mui/icons-material';
 import { Settings as SettingsType, Activity, TestResult } from '../types';
-import { StorageManager } from '../utils/storage';
+import { StorageManager, getDefaultSettings, mergeWithDefaultSettings } from '../utils/storage';
 import { DataFormatter, NotificationManager, PWAManager } from '../utils/helpers';
-import { formatTestDate } from '../utils/testUtils';
 import { ALL_DAYS_OF_WEEK, NotificationDB } from '../utils/notificationDB';
 import { CalendarReminderExporter } from '../utils/calendarExport';
 import { PushRelayClient, getPushRelayUrl } from '../utils/pushRelayClient';
@@ -84,10 +84,10 @@ interface SettingsProps {
     notificationControl?: UseNotificationsReturn;
 }
 
-const Settings: React.FC<SettingsProps> = ({ 
-    settings, 
-    setSettings, 
-    activities = [], 
+const Settings: React.FC<SettingsProps> = ({
+    settings,
+    setSettings,
+    activities = [],
     setActivities,
     testHistory = [],
     onOpenTest,
@@ -98,8 +98,8 @@ const Settings: React.FC<SettingsProps> = ({
     const [importDialogOpen, setImportDialogOpen] = useState(false);
     const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
     const [importData, setImportData] = useState('');
-    const [alertMessage, setAlertMessage] = useState<{ type: 'success' | 'error' | 'info' | 'warning', message: string } | null>(null);
-    const [storageInfo, setStorageInfo] = useState(StorageManager.getStorageInfo());
+    const [alertMessage, setAlertMessage] = useState<{ type: 'success' | 'error' | 'info' | 'warning'; message: string } | null>(null);
+    const [storageInfo, setStorageInfo] = useState(() => StorageManager.getStorageInfo());
     const [relayInput, setRelayInput] = useState<string>(
         settings.pushSettings?.pushRelayUrl || process.env.REACT_APP_PUSH_RELAY_URL || ''
     );
@@ -130,7 +130,11 @@ const Settings: React.FC<SettingsProps> = ({
             ? settings.reminderDays
             : ALL_DAYS_OF_WEEK;
 
-    const handleSettingChange = (key: keyof SettingsType, value: any) => {
+    useEffect(() => {
+        setStorageInfo(StorageManager.getStorageInfo());
+    }, [activities, settings]);
+
+    const handleSettingChange = <K extends keyof SettingsType>(key: K, value: SettingsType[K]) => {
         setSettings(prev => ({
             ...prev,
             [key]: value
@@ -140,18 +144,17 @@ const Settings: React.FC<SettingsProps> = ({
     const handleExportData = () => {
         try {
             const exportString = StorageManager.exportData(activities, settings);
-            const dataUri = 'data:application/json;charset=utf-8,'+ encodeURIComponent(exportString);
-            
+            const dataUri = 'data:application/json;charset=utf-8,' + encodeURIComponent(exportString);
             const exportFileDefaultName = `rest-tracker-backup-${new Date().toISOString().split('T')[0]}.json`;
-            
+
             const linkElement = document.createElement('a');
             linkElement.setAttribute('href', dataUri);
             linkElement.setAttribute('download', exportFileDefaultName);
             linkElement.click();
-            
+
             setExportDialogOpen(false);
             setAlertMessage({ type: 'success', message: 'Данные успешно экспортированы!' });
-        } catch (error) {
+        } catch {
             setAlertMessage({ type: 'error', message: 'Ошибка при экспорте данных' });
         }
     };
@@ -159,20 +162,19 @@ const Settings: React.FC<SettingsProps> = ({
     const handleImportData = () => {
         try {
             const importedData = StorageManager.importData(importData);
-            
+            const mergedSettings = mergeWithDefaultSettings(importedData.settings);
+
             if (setActivities) {
                 setActivities(importedData.activities);
             }
-            setSettings(importedData.settings);
-            
-            // Сохраняем импортированные данные
-            StorageManager.saveData(importedData.activities, importedData.settings);
-            
+            setSettings(mergedSettings);
+            StorageManager.saveData(importedData.activities, mergedSettings);
+
             setImportDialogOpen(false);
             setImportData('');
             setStorageInfo(StorageManager.getStorageInfo());
             setAlertMessage({ type: 'success', message: 'Данные успешно импортированы!' });
-        } catch (error) {
+        } catch {
             setAlertMessage({ type: 'error', message: 'Ошибка импорта: неверный формат данных' });
         }
     };
@@ -188,21 +190,13 @@ const Settings: React.FC<SettingsProps> = ({
         if (setActivities) {
             setActivities([]);
         }
-        const hasGrantedPermission =
-            typeof window !== 'undefined' && 'Notification' in window
-                ? Notification.permission === 'granted'
-                : false;
+        const hasGrantedPermission = NotificationManager.isSupported()
+            ? Notification.permission === 'granted'
+            : false;
         setSettings({
+            ...getDefaultSettings(),
             notificationsEnabled: hasGrantedPermission,
-            theme: 'light',
-            defaultActivityDuration: 30,
-            reminderTime: '09:00',
-            reminderDays: ALL_DAYS_OF_WEEK.slice(),
-            testSettings: {
-                hasCompletedFirstTest: false,
-                showTestReminderPopup: true,
-                testHistory: []
-            }
+            reminderDays: ALL_DAYS_OF_WEEK.slice()
         });
         setDeleteDialogOpen(false);
         setStorageInfo(StorageManager.getStorageInfo());
@@ -212,25 +206,29 @@ const Settings: React.FC<SettingsProps> = ({
     const handleCreateBackup = () => {
         try {
             StorageManager.createBackup(activities, settings);
+            setStorageInfo(StorageManager.getStorageInfo());
             setAlertMessage({ type: 'success', message: 'Резервная копия создана!' });
-        } catch (error) {
+        } catch {
             setAlertMessage({ type: 'error', message: 'Ошибка создания резервной копии' });
         }
     };
 
-    const formatBytes = (bytes: number): string => {
-        return DataFormatter.formatBytes(bytes);
-    };
-
     const handleNotificationToggle = async (enabled: boolean) => {
         if (enabled) {
+            if (!NotificationManager.isSupported()) {
+                setAlertMessage({
+                    type: 'error',
+                    message: 'Этот браузер не поддерживает уведомления (на iOS установите приложение на экран «Домой»).'
+                });
+                return;
+            }
             const hasPermission = notificationControl
                 ? (await notificationControl.enableNotifications()).granted
                 : await NotificationManager.requestPermission();
             if (!hasPermission) {
-                setAlertMessage({ 
-                    type: 'error', 
-                    message: 'Разрешение на уведомления не получено. Проверьте настройки браузера.' 
+                setAlertMessage({
+                    type: 'error',
+                    message: 'Разрешение на уведомления не получено. Проверьте настройки браузера.'
                 });
                 return;
             }
@@ -289,16 +287,22 @@ const Settings: React.FC<SettingsProps> = ({
             : selectedDays.concat(dayValue);
         handleSettingChange('reminderDays', updatedDays);
     };
-
     const handleTestNotification = async () => {
+        if (!NotificationManager.isSupported()) {
+            setAlertMessage({
+                type: 'error',
+                message: 'Браузер не поддерживает Notification API.'
+            });
+            return;
+        }
         try {
             const sent = notificationControl
                 ? await notificationControl.sendTestNotification()
                 : await NotificationManager.sendDailyReminder('test');
             if (sent) {
-                setAlertMessage({ 
-                    type: 'success', 
-                    message: 'Тестовое уведомление отправлено!' 
+                setAlertMessage({
+                    type: 'success',
+                    message: 'Тестовое уведомление отправлено!'
                 });
             } else {
                 setAlertMessage({
@@ -306,10 +310,10 @@ const Settings: React.FC<SettingsProps> = ({
                     message: 'Не удалось отправить уведомление. Разрешите уведомления в браузере.'
                 });
             }
-        } catch (error) {
-            setAlertMessage({ 
-                type: 'error', 
-                message: 'Ошибка отправки уведомления. Проверьте разрешения в браузере.' 
+        } catch {
+            setAlertMessage({
+                type: 'error',
+                message: 'Ошибка отправки уведомления. Проверьте разрешения в браузере.'
             });
         }
     };
@@ -423,16 +427,24 @@ const Settings: React.FC<SettingsProps> = ({
 
     const handleCheckNotificationStatus = () => {
         const status = NotificationManager.getNotificationStatus();
-        const nextInfo = settings.reminderTime 
+        if (!status.supported) {
+            setAlertMessage({
+                type: 'error',
+                message: '⚠️ Notification API не поддерживается в текущем браузере/режиме.'
+            });
+            return;
+        }
+
+        const nextInfo = settings.reminderTime
             ? NotificationManager.getNextReminderInfo(settings.reminderTime)
             : null;
-        
+
         let message = '';
         const channelLabel =
             deliveryMode === 'web-push'
                 ? 'канал: фоновый Web Push + локальный резерв'
                 : 'канал: локальный таймер/при открытии';
-        
+
         switch (status.permission) {
             case 'granted':
                 if (status.scheduled && nextInfo) {
@@ -449,26 +461,23 @@ const Settings: React.FC<SettingsProps> = ({
                 message = '⚠️ Разрешение на уведомления не запрошено. Нажмите «Разрешить уведомления».';
                 break;
         }
-        
-        console.log('📊 Статус уведомлений:', status, nextInfo, { deliveryMode, activeRelayUrl });
-        
-        setAlertMessage({ 
-            type: status.permission === 'granted' ? 'success' : 'error', 
-            message 
+
+        setAlertMessage({
+            type: status.permission === 'granted' ? 'success' : 'error',
+            message
         });
     };
 
     return (
         <Box sx={{ pb: 10 }}>
-            {/* Заголовок */}
-            <AppBar 
-                position="sticky" 
-                color="transparent" 
+            <AppBar
+                position="sticky"
+                color="transparent"
                 elevation={0}
-                sx={{ 
+                sx={{
                     backdropFilter: 'blur(8px)',
-                    backgroundColor: (theme) => theme.palette.mode === 'dark' 
-                        ? 'rgba(18, 18, 18, 0.9)' 
+                    backgroundColor: (theme) => theme.palette.mode === 'dark'
+                        ? 'rgba(18, 18, 18, 0.9)'
                         : 'rgba(255, 255, 255, 0.9)',
                     borderBottom: (theme) => `1px solid ${theme.palette.divider}`
                 }}
@@ -481,10 +490,9 @@ const Settings: React.FC<SettingsProps> = ({
             </AppBar>
 
             <Box sx={{ p: 2 }}>
-                {/* Уведомления */}
                 {alertMessage && (
-                    <Alert 
-                        severity={alertMessage.type} 
+                    <Alert
+                        severity={alertMessage.type}
                         onClose={() => setAlertMessage(null)}
                         sx={{ mb: 2 }}
                     >
@@ -589,10 +597,9 @@ const Settings: React.FC<SettingsProps> = ({
                                 Фоновый Push-сервер временно недоступен ({syncError}). Локальные напоминания в открытом приложении продолжают работать.
                             </Alert>
                         )}
-                        
                         <FormControlLabel
                             control={
-                                <Switch 
+                                <Switch
                                     checked={settings.notificationsEnabled}
                                     onChange={(e) => handleNotificationToggle(e.target.checked)}
                                 />
@@ -600,7 +607,7 @@ const Settings: React.FC<SettingsProps> = ({
                             label="Включить уведомления"
                             sx={{ mb: 2 }}
                         />
-                        
+
                         {settings.notificationsEnabled && (
                             <>
                                 <TextField
@@ -610,7 +617,7 @@ const Settings: React.FC<SettingsProps> = ({
                                     onChange={(e) => handleSettingChange('reminderTime', e.target.value)}
                                     fullWidth
                                     InputLabelProps={{ shrink: true }}
-                                    helperText="Время ежедневных напоминаний о запланированных активностях"
+                                    helperText="Ежедневное локальное напоминание (работает при открытом приложении)"
                                     sx={{ mb: 2 }}
                                 />
 
@@ -635,7 +642,7 @@ const Settings: React.FC<SettingsProps> = ({
                                         })}
                                     </Stack>
                                 </Box>
-                                
+
                                 <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mb: 2 }}>
                                     <Button
                                         size="small"
@@ -656,7 +663,6 @@ const Settings: React.FC<SettingsProps> = ({
                                     >
                                         {isTestingPush ? 'Отправка...' : 'Тест в фоне (5 сек)'}
                                     </Button>
-                                    
                                     <Button
                                         size="small"
                                         variant="outlined"
@@ -718,12 +724,12 @@ const Settings: React.FC<SettingsProps> = ({
                             <DarkMode color="primary" />
                             Интерфейс
                         </Typography>
-                        
+
                         <FormControl fullWidth sx={{ mb: 2 }}>
                             <InputLabel>Тема оформления</InputLabel>
                             <Select
                                 value={settings.theme}
-                                onChange={(e) => handleSettingChange('theme', e.target.value)}
+                                onChange={(e) => handleSettingChange('theme', e.target.value as 'light' | 'dark')}
                                 label="Тема оформления"
                             >
                                 <MenuItem value="light">Светлая</MenuItem>
@@ -740,13 +746,13 @@ const Settings: React.FC<SettingsProps> = ({
                             <Schedule color="primary" />
                             Активности
                         </Typography>
-                        
+
                         <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
                             Продолжительность активности по умолчанию: {settings.defaultActivityDuration} минут
                         </Typography>
                         <Slider
                             value={settings.defaultActivityDuration}
-                            onChange={(_, value) => handleSettingChange('defaultActivityDuration', value)}
+                            onChange={(_, value) => handleSettingChange('defaultActivityDuration', value as number)}
                             min={5}
                             max={120}
                             step={5}
@@ -770,99 +776,90 @@ const Settings: React.FC<SettingsProps> = ({
                             Данные и резервное копирование
                         </Typography>
 
-                        {/* Информация о хранилище */}
                         <Box sx={{ mb: 3 }}>
                             <Typography variant="subtitle2" sx={{ mb: 1, display: 'flex', alignItems: 'center', gap: 1 }}>
                                 <Storage fontSize="small" />
                                 Использование хранилища
                             </Typography>
-                            <LinearProgress 
-                                variant="determinate" 
-                                value={Math.min(storageInfo.percentage, 100)} 
+                            <LinearProgress
+                                variant="determinate"
+                                value={Math.min(storageInfo.percentage, 100)}
                                 sx={{ mb: 1, height: 8, borderRadius: 4 }}
                                 color={storageInfo.percentage > 80 ? 'error' : storageInfo.percentage > 60 ? 'warning' : 'primary'}
                             />
                             <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 2 }}>
                                 <Typography variant="caption">
-                                    {formatBytes(storageInfo.used)} использовано
+                                    {DataFormatter.formatBytes(storageInfo.used)} использовано
                                 </Typography>
                                 <Typography variant="caption">
-                                    {formatBytes(storageInfo.total)} всего
+                                    {DataFormatter.formatBytes(storageInfo.total)} всего
                                 </Typography>
                             </Box>
                             <Box sx={{ display: 'flex', gap: 1, mb: 2 }}>
-                                <Chip 
-                                    label={`${activities.length} активностей`} 
-                                    size="small" 
-                                    color="primary" 
-                                    variant="outlined" 
+                                <Chip
+                                    label={`${activities.length} активностей`}
+                                    size="small"
+                                    color="primary"
+                                    variant="outlined"
                                 />
-                                <Chip 
-                                    label={`${storageInfo.percentage.toFixed(1)}% заполнено`} 
-                                    size="small" 
+                                <Chip
+                                    label={`${storageInfo.percentage.toFixed(1)}% заполнено`}
+                                    size="small"
                                     color={storageInfo.percentage > 80 ? 'error' : 'default'}
-                                    variant="outlined" 
+                                    variant="outlined"
                                 />
                             </Box>
                         </Box>
-                        
+
                         <List disablePadding>
-                            <ListItem 
-                                button 
-                                onClick={handleCreateBackup}
-                                sx={{ borderRadius: 1, mb: 1 }}
-                            >
-                                <ListItemIcon>
-                                    <Backup color="primary" />
-                                </ListItemIcon>
-                                <ListItemText 
-                                    primary="Создать резервную копию"
-                                    secondary="Сохранить текущие данные локально"
-                                />
+                            <ListItem disablePadding sx={{ mb: 1 }}>
+                                <ListItemButton onClick={handleCreateBackup} sx={{ borderRadius: 1 }}>
+                                    <ListItemIcon>
+                                        <Backup color="primary" />
+                                    </ListItemIcon>
+                                    <ListItemText
+                                        primary="Создать резервную копию"
+                                        secondary="Сохранить текущие данные локально"
+                                    />
+                                </ListItemButton>
                             </ListItem>
 
-                            <ListItem 
-                                button 
-                                onClick={() => setExportDialogOpen(true)}
-                                sx={{ borderRadius: 1, mb: 1 }}
-                            >
-                                <ListItemIcon>
-                                    <CloudDownload color="success" />
-                                </ListItemIcon>
-                                <ListItemText 
-                                    primary="Экспорт данных"
-                                    secondary="Сохранить все данные в файл"
-                                />
+                            <ListItem disablePadding sx={{ mb: 1 }}>
+                                <ListItemButton onClick={() => setExportDialogOpen(true)} sx={{ borderRadius: 1 }}>
+                                    <ListItemIcon>
+                                        <CloudDownload color="success" />
+                                    </ListItemIcon>
+                                    <ListItemText
+                                        primary="Экспорт данных"
+                                        secondary="Сохранить все данные в файл"
+                                    />
+                                </ListItemButton>
                             </ListItem>
-                            
-                            <ListItem 
-                                button 
-                                onClick={() => setImportDialogOpen(true)}
-                                sx={{ borderRadius: 1, mb: 1 }}
-                            >
-                                <ListItemIcon>
-                                    <CloudUpload color="info" />
-                                </ListItemIcon>
-                                <ListItemText 
-                                    primary="Импорт данных"
-                                    secondary="Восстановить данные из файла"
-                                />
+
+                            <ListItem disablePadding sx={{ mb: 1 }}>
+                                <ListItemButton onClick={() => setImportDialogOpen(true)} sx={{ borderRadius: 1 }}>
+                                    <ListItemIcon>
+                                        <CloudUpload color="info" />
+                                    </ListItemIcon>
+                                    <ListItemText
+                                        primary="Импорт данных"
+                                        secondary="Восстановить данные из файла"
+                                    />
+                                </ListItemButton>
                             </ListItem>
-                            
+
                             <Divider sx={{ my: 1 }} />
-                            
-                            <ListItem 
-                                button 
-                                onClick={() => setDeleteDialogOpen(true)}
-                                sx={{ borderRadius: 1 }}
-                            >
-                                <ListItemIcon>
-                                    <DeleteForever color="error" />
-                                </ListItemIcon>
-                                <ListItemText 
-                                    primary="Удалить все данные"
-                                    secondary="Очистить все активности и настройки"
-                                />
+
+                            <ListItem disablePadding>
+                                <ListItemButton onClick={() => setDeleteDialogOpen(true)} sx={{ borderRadius: 1 }}>
+                                    <ListItemIcon>
+                                        <DeleteForever color="error" />
+                                    </ListItemIcon>
+                                    <ListItemText
+                                        primary="Удалить все данные"
+                                        secondary="Очистить все активности и настройки"
+                                    />
+                                </ListItemButton>
                             </ListItem>
                         </List>
                     </CardContent>
@@ -883,52 +880,52 @@ const Settings: React.FC<SettingsProps> = ({
 
                             <List>
                                 {onOpenTest && (
-                                    <ListItem 
-                                        button 
-                                        onClick={onOpenTest}
-                                        sx={{ 
-                                            borderRadius: 2, 
-                                            mb: 1,
-                                            bgcolor: 'primary.light',
-                                            '&:hover': { bgcolor: 'primary.main' }
-                                        }}
-                                    >
-                                        <ListItemIcon>
-                                            <Psychology color="primary" />
-                                        </ListItemIcon>
-                                        <ListItemText 
-                                            primary="Пройти тест заново"
-                                            secondary="Определить текущие типы усталости"
-                                        />
+                                    <ListItem disablePadding sx={{ mb: 1 }}>
+                                        <ListItemButton
+                                            onClick={onOpenTest}
+                                            sx={{
+                                                borderRadius: 2,
+                                                bgcolor: 'action.selected',
+                                                '&:hover': { bgcolor: 'action.focus' }
+                                            }}
+                                        >
+                                            <ListItemIcon>
+                                                <Psychology color="primary" />
+                                            </ListItemIcon>
+                                            <ListItemText
+                                                primary="Пройти тест заново"
+                                                secondary="Определить текущие типы усталости"
+                                            />
+                                        </ListItemButton>
                                     </ListItem>
                                 )}
 
-                                {testHistory.slice(0, 3).map((result, index) => (
-                                    <ListItem 
-                                        key={result.id}
-                                        button 
-                                        onClick={() => onOpenTestResult?.(result)}
-                                        sx={{ borderRadius: 2, mb: 1 }}
-                                    >
-                                        <ListItemIcon>
-                                            <History color="action" />
-                                        </ListItemIcon>
-                                        <ListItemText 
-                                            primary={`Тест от ${new Intl.DateTimeFormat('ru-RU', {
-                                                day: 'numeric',
-                                                month: 'short',
-                                                hour: '2-digit',
-                                                minute: '2-digit'
-                                            }).format(new Date(result.completedAt))}`}
-                                            secondary={
-                                                result.dominantTypes.length > 0 
-                                                    ? `Доминирующие типы: ${result.dominantTypes.slice(0, 2).map(t => t.name).join(', ')}`
-                                                    : 'Без значимых типов усталости'
-                                            }
-                                        />
-                                        {result.dominantTypes.length > 0 && (
-                                            <CheckCircle color="success" />
-                                        )}
+                                {testHistory.slice(0, 3).map((result) => (
+                                    <ListItem key={result.id} disablePadding sx={{ mb: 1 }}>
+                                        <ListItemButton
+                                            onClick={() => onOpenTestResult?.(result)}
+                                            sx={{ borderRadius: 2 }}
+                                        >
+                                            <ListItemIcon>
+                                                <History color="action" />
+                                            </ListItemIcon>
+                                            <ListItemText
+                                                primary={`Тест от ${new Intl.DateTimeFormat('ru-RU', {
+                                                    day: 'numeric',
+                                                    month: 'short',
+                                                    hour: '2-digit',
+                                                    minute: '2-digit'
+                                                }).format(new Date(result.completedAt))}`}
+                                                secondary={
+                                                    result.dominantTypes.length > 0
+                                                        ? `Доминирующие типы: ${result.dominantTypes.slice(0, 2).map(t => t.name).join(', ')}`
+                                                        : 'Без значимых типов усталости'
+                                                }
+                                            />
+                                            {result.dominantTypes.length > 0 && (
+                                                <CheckCircle color="success" />
+                                            )}
+                                        </ListItemButton>
                                     </ListItem>
                                 ))}
 
@@ -959,7 +956,7 @@ const Settings: React.FC<SettingsProps> = ({
                             <Info color="primary" />
                             О приложении
                         </Typography>
-                        
+
                         <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
                             <strong>Трекер отдыха</strong> v1.0.0 (PWA)
                         </Typography>
@@ -985,12 +982,8 @@ const Settings: React.FC<SettingsProps> = ({
                     </Typography>
                 </DialogContent>
                 <DialogActions>
-                    <Button onClick={() => setExportDialogOpen(false)}>
-                        Отмена
-                    </Button>
-                    <Button onClick={handleExportData} variant="contained">
-                        Экспортировать
-                    </Button>
+                    <Button onClick={() => setExportDialogOpen(false)}>Отмена</Button>
+                    <Button onClick={handleExportData} variant="contained">Экспортировать</Button>
                 </DialogActions>
             </Dialog>
 
@@ -1011,11 +1004,9 @@ const Settings: React.FC<SettingsProps> = ({
                     />
                 </DialogContent>
                 <DialogActions>
-                    <Button onClick={() => setImportDialogOpen(false)}>
-                        Отмена
-                    </Button>
-                    <Button 
-                        onClick={handleImportData} 
+                    <Button onClick={() => setImportDialogOpen(false)}>Отмена</Button>
+                    <Button
+                        onClick={handleImportData}
                         variant="contained"
                         disabled={!importData.trim()}
                     >
@@ -1033,9 +1024,7 @@ const Settings: React.FC<SettingsProps> = ({
                     </Typography>
                 </DialogContent>
                 <DialogActions>
-                    <Button onClick={() => setDeleteDialogOpen(false)}>
-                        Отмена
-                    </Button>
+                    <Button onClick={() => setDeleteDialogOpen(false)}>Отмена</Button>
                     <Button onClick={handleDeleteAllData} color="error" variant="contained">
                         Удалить все
                     </Button>

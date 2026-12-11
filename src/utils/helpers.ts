@@ -1,5 +1,5 @@
-// Утилиты для работы с уведомлениями и PWA
-import { ActivityType, NotificationCapabilities, Settings } from '../types';
+// Утилиты для работы с активностями, уведомлениями и PWA
+import { Activity, ActivityType, NotificationCapabilities, Settings } from '../types';
 import { PREDEFINED_ACTIVITIES } from '../data/predefinedActivities';
 import {
     ALL_DAYS_OF_WEEK,
@@ -16,7 +16,7 @@ export const formatDate = (date: Date): string => {
     return date.toLocaleDateString('ru-RU', {
         year: 'numeric',
         month: 'long',
-        day: 'numeric',
+        day: 'numeric'
     });
 };
 
@@ -24,39 +24,162 @@ export const validateActivityInput = (name: string, description: string): boolea
     return name.trim().length > 0 && description.trim().length > 0;
 };
 
+export const toggleActivityCompletionToday = (
+    activities: Activity[],
+    activityId: string,
+    today: Date = new Date()
+): Activity[] => {
+    const todayStr = today.toDateString();
+
+    return activities.map(activity => {
+        if (activity.id !== activityId) return activity;
+
+        const isCompletedToday = activity.completedDates.some(date => {
+            return new Date(date).toDateString() === todayStr;
+        });
+
+        if (isCompletedToday) {
+            return {
+                ...activity,
+                completedDates: activity.completedDates.filter(date => {
+                    return new Date(date).toDateString() !== todayStr;
+                })
+            };
+        }
+
+        return {
+            ...activity,
+            completedDates: [...activity.completedDates, today]
+        };
+    });
+};
+
+const startOfDay = (date: Date): Date => {
+    const d = new Date(date);
+    d.setHours(0, 0, 0, 0);
+    return d;
+};
+
+export const isActivityScheduledForDate = (
+    activity: Activity,
+    targetDate: Date = new Date()
+): boolean => {
+    if (!activity.isActive || !activity.recurrence) return false;
+
+    const target = startOfDay(targetDate);
+    const created = startOfDay(new Date(activity.createdAt));
+    const { frequency, interval = 1, daysOfWeek, endDate } = activity.recurrence;
+    const safeInterval = Math.max(1, interval);
+
+    if (endDate) {
+        const end = startOfDay(new Date(endDate));
+        if (target > end) return false;
+    }
+
+    if (frequency === 'daily') {
+        const diffDays = Math.floor((target.getTime() - created.getTime()) / (1000 * 60 * 60 * 24));
+        return diffDays >= 0 ? diffDays % safeInterval === 0 : true;
+    }
+
+    if (frequency === 'weekly') {
+        const targetDay = target.getDay();
+        const matchesDay = daysOfWeek && daysOfWeek.length > 0
+            ? daysOfWeek.includes(targetDay)
+            : targetDay === created.getDay();
+
+        if (!matchesDay) return false;
+
+        if (safeInterval === 1) return true;
+
+        const targetWeekStart = startOfDay(target);
+        targetWeekStart.setDate(targetWeekStart.getDate() - targetWeekStart.getDay());
+        const createdWeekStart = startOfDay(created);
+        createdWeekStart.setDate(createdWeekStart.getDate() - createdWeekStart.getDay());
+
+        const diffWeeks = Math.floor(
+            (targetWeekStart.getTime() - createdWeekStart.getTime()) / (7 * 1000 * 60 * 60 * 24)
+        );
+        return diffWeeks >= 0 ? diffWeeks % safeInterval === 0 : true;
+    }
+
+    if (frequency === 'monthly') {
+        if (target.getDate() !== created.getDate()) return false;
+        const diffMonths =
+            (target.getFullYear() - created.getFullYear()) * 12 +
+            (target.getMonth() - created.getMonth());
+        return diffMonths >= 0 ? diffMonths % safeInterval === 0 : true;
+    }
+
+    return false;
+};
+
+const ACTIVITY_KEYWORD_FALLBACKS: Array<{ type: ActivityType; keywords: string[] }> = [
+    { type: ActivityType.EMOTIONAL, keywords: ['дневник', 'терапия', 'эмоци', 'фильм', 'питомц', 'доброт', 'прощен', 'радость'] },
+    { type: ActivityType.MENTAL, keywords: ['медитац', 'чтение', 'детокс', 'pomodoro', 'головолом', 'пазл', 'дыхан', 'ничегонеделан'] },
+    { type: ActivityType.SOCIAL, keywords: ['общен', 'социальн', 'волонтер', 'соцсет', 'помощ', 'игр', 'гастротур', 'соло-актив'] },
+    { type: ActivityType.CREATIVE, keywords: ['творч', 'арт', 'музыкальн', 'инструмент', 'выстав', 'рукодел', 'фотограф', 'хобби'] },
+    { type: ActivityType.OUTDOOR, keywords: ['природ', 'прогулк', 'парк', 'лес', 'пикник', 'садовод'] },
+    { type: ActivityType.SENSORY, keywords: ['asmr', 'тишин', 'музык', 'яркость', 'уведомлен', 'темнот', 'заземлен', 'монотонные'] },
+    { type: ActivityType.SPIRITUAL, keywords: ['звезд', 'духовн', 'ретрит', 'благодарн', 'йога-нидра', 'уникальные места'] },
+    { type: ActivityType.PHYSICAL, keywords: ['сон', 'ванн', 'массаж', 'йога', 'ходьб', 'плаван', 'бег', 'сауна', 'силовые', 'еда', 'грелка', 'self-care'] },
+    { type: ActivityType.PASSIVE, keywords: ['бездействие', 'отдых лежа', 'расслабл'] }
+];
+
 export const getActivityTypeByName = (activityName: string): ActivityType => {
-    // Поиск активности в предопределенных активностях
+    const normalized = activityName.trim().toLowerCase();
+
+    // 1. Точное совпадение среди предопределённых активностей
     for (const [type, activities] of Object.entries(PREDEFINED_ACTIVITIES)) {
-        if (activities.some(activity => activity.name === activityName)) {
+        if (activities.some(activity => activity.name.trim().toLowerCase() === normalized)) {
             return type as ActivityType;
         }
     }
 
-    // Если не найдено, возвращаем значение по умолчанию
+    // 2. Частичное совпадение (учитывает пояснения в скобках из рекомендаций теста)
+    for (const [type, activities] of Object.entries(PREDEFINED_ACTIVITIES)) {
+        if (
+            activities.some(activity => {
+                const candidate = activity.name.trim().toLowerCase();
+                return normalized.startsWith(candidate) || candidate.startsWith(normalized);
+            })
+        ) {
+            return type as ActivityType;
+        }
+    }
+
+    // 3. Поиск по ключевым словам
+    for (const { type, keywords } of ACTIVITY_KEYWORD_FALLBACKS) {
+        if (keywords.some(keyword => normalized.includes(keyword))) {
+            return type;
+        }
+    }
+
     return ActivityType.PASSIVE;
 };
 
 export const generateRecurrenceOptions = (frequency: string): string[] => {
-    const options = [];
-    if (frequency === 'daily') {
-        options.push('Каждый день');
-    } else if (frequency === 'weekly') {
-        options.push('Каждую неделю');
-    } else if (frequency === 'monthly') {
-        options.push('Каждый месяц');
-    }
-    return options;
+    if (frequency === 'daily') return ['Каждый день'];
+    if (frequency === 'weekly') return ['Каждую неделю'];
+    if (frequency === 'monthly') return ['Каждый месяц'];
+    return [];
+};
+
+const getPublicAssetPath = (assetName: string): string => {
+    const base = process.env.PUBLIC_URL || '';
+    return `${base}/${assetName}`;
 };
 
 export class NotificationManager {
-    // Система автоматических напоминаний
     private static notificationIntervals: { [key: string]: number } = {};
     private static nextReminderTimestamp: number | null = null;
 
+    static isSupported(): boolean {
+        return typeof window !== 'undefined' && 'Notification' in window;
+    }
+
     // Запрос разрешения на уведомления (вызывать только по действию пользователя)
     static async requestPermission(): Promise<boolean> {
-        if (typeof window === 'undefined' || !('Notification' in window)) {
-            console.log('Этот браузер не поддерживает уведомления');
+        if (!this.isSupported()) {
             return false;
         }
 
@@ -78,7 +201,7 @@ export class NotificationManager {
         options?: NotificationOptions,
         allowPermissionPrompt: boolean = false
     ): Promise<boolean> {
-        if (typeof window === 'undefined' || !('Notification' in window)) {
+        if (!this.isSupported()) {
             return false;
         }
 
@@ -91,8 +214,7 @@ export class NotificationManager {
             return false;
         }
 
-        const basePath = process.env.PUBLIC_URL || '';
-        const defaultIcon = `${basePath}/icon-192x192.png`;
+        const defaultIcon = getPublicAssetPath('icon-192x192.png');
         const mergedOptions: NotificationOptions = {
             icon: defaultIcon,
             badge: defaultIcon,
@@ -153,6 +275,17 @@ export class NotificationManager {
         );
     }
 
+    private static parseReminderTime(reminderTime: string): { hours: number; minutes: number } | null {
+        if (!reminderTime || !/^\d{1,2}:\d{2}$/.test(reminderTime)) {
+            return null;
+        }
+        const [hours, minutes] = reminderTime.split(':').map(Number);
+        if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
+            return null;
+        }
+        return { hours, minutes };
+    }
+
     // Планирование ежедневных страховочных уведомлений (когда вкладка/PWA открыта)
     static scheduleDaily(
         reminderTime: string,
@@ -161,14 +294,10 @@ export class NotificationManager {
     ): void {
         this.clearScheduled();
 
-        if (!reminderTime) return;
+        const parsed = this.parseReminderTime(reminderTime);
+        if (!parsed) return;
 
-        const parts = reminderTime.split(':');
-        const hours = Number(parts[0]);
-        const minutes = Number(parts[1]);
-        if (isNaN(hours) || isNaN(minutes) || hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
-            return;
-        }
+        const { hours, minutes } = parsed;
 
         const allowedDays =
             Array.isArray(reminderDays) && reminderDays.length > 0
@@ -359,26 +488,23 @@ export class NotificationManager {
         });
         this.notificationIntervals = {};
         this.nextReminderTimestamp = null;
-        console.log('🧹 Запланированные уведомления очищены');
     }
 
     // Проверка статуса уведомлений
-    static getNotificationStatus(): { 
+    static getNotificationStatus(): {
+        supported: boolean;
         permission: NotificationPermission;
         scheduled: boolean;
         nextReminder?: string;
         activeReminders: string[];
     } {
-        const permission: NotificationPermission =
-            typeof window !== 'undefined' && 'Notification' in window
-                ? Notification.permission
-                : 'default';
-        const hasScheduled = Object.keys(this.notificationIntervals).length > 0;
+        const supported = this.isSupported();
         const activeReminders = Object.keys(this.notificationIntervals);
-        
+
         return {
-            permission,
-            scheduled: hasScheduled,
+            supported,
+            permission: supported ? Notification.permission : 'denied',
+            scheduled: activeReminders.length > 0,
             nextReminder: this.nextReminderTimestamp
                 ? new Date(this.nextReminderTimestamp).toLocaleString('ru-RU')
                 : undefined,
@@ -387,41 +513,36 @@ export class NotificationManager {
     }
 
     // Получение информации о следующем напоминании
-    static getNextReminderInfo(reminderTime: string): { 
+    static getNextReminderInfo(reminderTime: string): {
         nextReminder: string;
         timeUntilNext: number;
     } | null {
-        if (!reminderTime) return null;
+        const parsed = this.parseReminderTime(reminderTime);
+        if (!parsed) return null;
 
-        const [hours, minutes] = reminderTime.split(':').map(Number);
         const now = new Date();
         const reminderDate = new Date();
-        reminderDate.setHours(hours, minutes, 0, 0);
+        reminderDate.setHours(parsed.hours, parsed.minutes, 0, 0);
 
-        // Если время уже прошло сегодня, планируем на завтра
         if (reminderDate <= now) {
             reminderDate.setDate(reminderDate.getDate() + 1);
         }
 
-        const timeUntilNext = reminderDate.getTime() - now.getTime();
-        
         return {
             nextReminder: reminderDate.toLocaleString('ru-RU'),
-            timeUntilNext
+            timeUntilNext: reminderDate.getTime() - now.getTime()
         };
     }
 }
 
 export class PWAManager {
-    // Проверка, является ли приложение PWA
     static isPWA(): boolean {
         if (typeof window === 'undefined') return false;
         return window.matchMedia('(display-mode: standalone)').matches ||
-               (window.navigator as any).standalone === true ||
-               document.referrer.includes('android-app://');
+            (window.navigator as any).standalone === true ||
+            document.referrer.includes('android-app://');
     }
 
-    // Проверка поддержки Service Worker
     static isServiceWorkerSupported(): boolean {
         return typeof navigator !== 'undefined' && 'serviceWorker' in navigator;
     }
@@ -454,7 +575,6 @@ export class PWAManager {
     // Регистрация Service Worker
     static async registerServiceWorker(): Promise<ServiceWorkerRegistration | null> {
         if (!this.isServiceWorkerSupported()) {
-            console.log('Service Worker не поддерживается');
             return null;
         }
 
@@ -469,24 +589,19 @@ export class PWAManager {
         }
 
         try {
-            const basePath = process.env.PUBLIC_URL || '';
-            const registration = await navigator.serviceWorker.register(`${basePath}/service-worker.js`);
-            console.log('Service Worker зарегистрирован:', registration);
-            return registration;
+            return await navigator.serviceWorker.register(getPublicAssetPath('service-worker.js'));
         } catch (error) {
             console.error('Ошибка регистрации Service Worker:', error);
             return null;
         }
     }
 
-    // Проверка, можно ли установить приложение
     static canInstall(): boolean {
         return typeof window !== 'undefined' && 'beforeinstallprompt' in window;
     }
 }
 
 export class DataFormatter {
-    // Форматирование размера файла
     static formatBytes(bytes: number): string {
         if (bytes === 0) return '0 Bytes';
         const k = 1024;
@@ -495,36 +610,25 @@ export class DataFormatter {
         return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
     }
 
-    // Форматирование даты для отображения
     static formatDateRelative(date: Date | string): string {
         const d = typeof date === 'string' ? new Date(date) : date;
         const now = new Date();
         const diffTime = now.getTime() - d.getTime();
         const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
 
-        if (diffDays === 0) {
-            return 'Сегодня';
-        } else if (diffDays === 1) {
-            return 'Вчера';
-        } else if (diffDays < 7) {
-            return `${diffDays} дней назад`;
-        } else {
-            return d.toLocaleDateString('ru-RU');
-        }
+        if (diffDays === 0) return 'Сегодня';
+        if (diffDays === 1) return 'Вчера';
+        if (diffDays < 7) return `${diffDays} дней назад`;
+        return d.toLocaleDateString('ru-RU');
     }
 
-    // Форматирование времени выполнения активности
     static formatDuration(minutes: number): string {
-        if (minutes < 60) {
-            return `${minutes} мин`;
-        } else {
-            const hours = Math.floor(minutes / 60);
-            const remainingMinutes = minutes % 60;
-            return remainingMinutes > 0 ? `${hours}ч ${remainingMinutes}м` : `${hours}ч`;
-        }
+        if (minutes < 60) return `${minutes} мин`;
+        const hours = Math.floor(minutes / 60);
+        const remainingMinutes = minutes % 60;
+        return remainingMinutes > 0 ? `${hours}ч ${remainingMinutes}м` : `${hours}ч`;
     }
 
-    // Получение приветствия в зависимости от времени дня
     static getGreeting(): string {
         const hour = new Date().getHours();
         if (hour < 6) return 'Доброй ночи';

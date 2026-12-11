@@ -1,10 +1,13 @@
 import { useState, useCallback } from 'react';
+import { v4 as uuidv4 } from 'uuid';
 import { TestAnswer, TestResult, Settings, Activity, ActivityType } from '../types';
 import { createTestResult } from '../utils/testUtils';
+import { getActivityTypeByName } from '../utils/helpers';
 
 interface UseTestManagerProps {
     settings: Settings;
     setSettings: React.Dispatch<React.SetStateAction<Settings>>;
+    activities?: Activity[];
     addActivity?: (activity: Omit<Activity, 'id'>) => void;
 }
 
@@ -20,22 +23,25 @@ interface UseTestManagerReturn {
     closeResultsModal: () => void;
     completeTest: (answers: TestAnswer[]) => void;
     markFirstTestCompleted: () => void;
-    addRecommendedActivities: (activities: Partial<Activity>[]) => void;
+    addRecommendedActivities: (recommended: Partial<Activity>[]) => number;
 }
 
-export const useTestManager = ({ 
-    settings, 
-    setSettings, 
-    addActivity 
+const VALID_ACTIVITY_TYPES = new Set<string>(Object.values(ActivityType));
+
+export const useTestManager = ({
+    settings,
+    setSettings,
+    activities = [],
+    addActivity
 }: UseTestManagerProps): UseTestManagerReturn => {
     const [isTestModalOpen, setIsTestModalOpen] = useState(false);
     const [isResultsModalOpen, setIsResultsModalOpen] = useState(false);
     const [currentTestResult, setCurrentTestResult] = useState<TestResult | null>(null);
 
     const testHistory = settings?.testSettings?.testHistory || [];
-    const shouldShowFirstTimePopup = settings?.testSettings ? 
-                                   !settings.testSettings.hasCompletedFirstTest && 
-                                   settings.testSettings.showTestReminderPopup : false;
+    const shouldShowFirstTimePopup = settings?.testSettings
+        ? !settings.testSettings.hasCompletedFirstTest && settings.testSettings.showTestReminderPopup
+        : false;
 
     const openTestModal = useCallback(() => {
         setIsTestModalOpen(true);
@@ -58,11 +64,10 @@ export const useTestManager = ({
     const completeTest = useCallback((answers: TestAnswer[]) => {
         const testResultData = createTestResult(answers);
         const testResult: TestResult = {
-            id: Date.now().toString() + Math.random().toString(36).substr(2, 9),
+            id: uuidv4(),
             ...testResultData
         };
 
-        // Сохраняем результат в историю
         setSettings(prev => ({
             ...prev,
             testSettings: {
@@ -73,7 +78,6 @@ export const useTestManager = ({
             }
         }));
 
-        // Закрываем тест и показываем результаты
         setIsTestModalOpen(false);
         openResultsModal(testResult);
     }, [setSettings, openResultsModal]);
@@ -89,50 +93,49 @@ export const useTestManager = ({
         }));
     }, [setSettings]);
 
-    const addRecommendedActivities = useCallback((activities: Partial<Activity>[]) => {
-        if (!addActivity) return;
+    const addRecommendedActivities = useCallback((recommended: Partial<Activity>[]): number => {
+        if (!addActivity) return 0;
 
-        activities.forEach(activityData => {
-            // Определяем тип активности на основе названия
-            let activityType: ActivityType = ActivityType.PHYSICAL;
-            const name = activityData.name?.toLowerCase() || '';
-            
-            if (name.includes('дневник') || name.includes('терапия') || name.includes('эмоци')) {
-                activityType = ActivityType.EMOTIONAL;
-            } else if (name.includes('медитация') || name.includes('чтение') || name.includes('детокс')) {
-                activityType = ActivityType.MENTAL;
-            } else if (name.includes('общение') || name.includes('социальн') || name.includes('волонтер')) {
-                activityType = ActivityType.SOCIAL;
-            } else if (name.includes('творчество') || name.includes('арт') || name.includes('музык')) {
-                activityType = ActivityType.CREATIVE;
-            } else if (name.includes('природа') || name.includes('прогулк') || name.includes('лес')) {
-                activityType = ActivityType.OUTDOOR;
-            } else if (name.includes('сон') || name.includes('отдых') || name.includes('релакс')) {
-                activityType = ActivityType.PASSIVE;
-            } else if (name.includes('звезды') || name.includes('духовн') || name.includes('ретрит')) {
-                activityType = ActivityType.SPIRITUAL;
-            } else if (name.includes('массаж') || name.includes('ванна') || name.includes('ASMR')) {
-                activityType = ActivityType.SENSORY;
+        const existingNames = new Set(
+            activities.map(item => item.name.trim().toLowerCase())
+        );
+
+        let addedCount = 0;
+
+        recommended.forEach(activityData => {
+            const name = (activityData.name || 'Рекомендованная активность').trim();
+            const normalizedName = name.toLowerCase();
+
+            if (existingNames.has(normalizedName)) {
+                return;
             }
+            existingNames.add(normalizedName);
+
+            const activityType = activityData.type && VALID_ACTIVITY_TYPES.has(activityData.type)
+                ? activityData.type
+                : getActivityTypeByName(name);
 
             const newActivity: Omit<Activity, 'id'> = {
                 type: activityType,
-                name: activityData.name || 'Рекомендованная активность',
+                name,
                 description: activityData.description || 'Импортировано из результатов теста на усталость',
-                duration: activityData.duration || 30,
+                duration: activityData.duration || settings.defaultActivityDuration || 30,
                 isActive: true,
                 createdAt: new Date(),
                 completedDates: [],
                 recurrence: {
                     frequency: 'weekly',
                     interval: 1,
-                    daysOfWeek: [1, 3, 5] // Понедельник, среда, пятница
+                    daysOfWeek: [1, 3, 5]
                 }
             };
 
             addActivity(newActivity);
+            addedCount += 1;
         });
-    }, [addActivity]);
+
+        return addedCount;
+    }, [addActivity, activities, settings.defaultActivityDuration]);
 
     return {
         isTestModalOpen,

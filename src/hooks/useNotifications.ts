@@ -279,7 +279,6 @@ export const useNotifications = ({
     const sendBackgroundTestPush = useCallback(async () => {
         await PushRelayClient.sendRemoteTestPush(settings, 5000);
     }, [settings]);
-
     const getNotificationStatus = useCallback(() => {
         return NotificationManager.getNotificationStatus();
     }, []);
