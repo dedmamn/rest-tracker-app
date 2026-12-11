@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { Activity, Settings } from '../types';
 import { StorageManager } from '../utils/storage';
 import { DataMigration } from '../utils/dataMigration';
+import { ALL_DAYS_OF_WEEK, NotificationDB } from '../utils/notificationDB';
 
 interface UseDataManagerReturn {
     activities: Activity[];
@@ -23,6 +24,7 @@ const defaultSettings: Settings = {
     theme: 'light',
     defaultActivityDuration: 30,
     reminderTime: '09:00',
+    reminderDays: ALL_DAYS_OF_WEEK.slice(),
     testSettings: {
         hasCompletedFirstTest: false,
         showTestReminderPopup: true,
@@ -51,12 +53,19 @@ export const useDataManager = (): UseDataManagerReturn => {
             const mergedSettings: Settings = {
                 ...defaultSettings,
                 ...loadedData.settings,
+                reminderDays:
+                    loadedData.settings.reminderDays && loadedData.settings.reminderDays.length > 0
+                        ? loadedData.settings.reminderDays
+                        : ALL_DAYS_OF_WEEK.slice(),
                 testSettings: {
                     ...defaultSettings.testSettings,
                     ...(loadedData.settings.testSettings || {})
                 }
             };
             setSettings(mergedSettings);
+            NotificationDB.syncSnapshot(loadedData.activities, mergedSettings).catch((error) => {
+                console.warn('Не удалось синхронизировать IndexedDB при загрузке:', error);
+            });
             console.log('✅ Данные успешно загружены:', {
                 activities: loadedData.activities.length,
                 theme: mergedSettings.theme
@@ -73,6 +82,9 @@ export const useDataManager = (): UseDataManagerReturn => {
     useEffect(() => {
         if (isInitialized) {
             StorageManager.saveData(activities, settings);
+            NotificationDB.syncSnapshot(activities, settings).catch((error) => {
+                console.warn('Не удалось обновить снимок уведомлений в IndexedDB:', error);
+            });
             
             // Умный backup (раз в день вечером)
             StorageManager.createSmartBackup(activities, settings);
@@ -127,6 +139,9 @@ export const useDataManager = (): UseDataManagerReturn => {
     // Очистка всех данных
     const clearAllData = useCallback(() => {
         StorageManager.clearAllData();
+        NotificationDB.clear().catch((error) => {
+            console.warn('Не удалось очистить IndexedDB:', error);
+        });
         setActivities([]);
         setSettings(defaultSettings);
     }, []);

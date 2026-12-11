@@ -26,7 +26,12 @@ import {
     AppBar,
     Toolbar,
     LinearProgress,
-    Chip
+    Chip,
+    Accordion,
+    AccordionSummary,
+    AccordionDetails,
+    Stack,
+    CircularProgress
 } from '@mui/material';
 import {
     Notifications,
@@ -41,13 +46,32 @@ import {
     Backup,
     Psychology,
     History,
-    CheckCircle
+    CheckCircle,
+    ExpandMore,
+    CalendarMonth,
+    CloudDone,
+    NotificationsActive,
+    WarningAmber
 } from '@mui/icons-material';
 import { Settings as SettingsType, Activity, TestResult } from '../types';
 import { StorageManager } from '../utils/storage';
-import { DataFormatter, NotificationManager } from '../utils/helpers';
+import { DataFormatter, NotificationManager, PWAManager } from '../utils/helpers';
 import { formatTestDate } from '../utils/testUtils';
+import { ALL_DAYS_OF_WEEK, NotificationDB } from '../utils/notificationDB';
+import { CalendarReminderExporter } from '../utils/calendarExport';
+import { PushRelayClient, getPushRelayUrl } from '../utils/pushRelayClient';
+import { UseNotificationsReturn } from '../hooks/useNotifications';
 import PWAInstall from '../components/PWAInstall';
+
+const WEEKDAY_OPTIONS = [
+    { value: 1, label: 'Пн' },
+    { value: 2, label: 'Вт' },
+    { value: 3, label: 'Ср' },
+    { value: 4, label: 'Чт' },
+    { value: 5, label: 'Пт' },
+    { value: 6, label: 'Сб' },
+    { value: 0, label: 'Вс' }
+];
 
 interface SettingsProps {
     settings: SettingsType;
@@ -57,6 +81,7 @@ interface SettingsProps {
     testHistory?: TestResult[];
     onOpenTest?: () => void;
     onOpenTestResult?: (result: TestResult) => void;
+    notificationControl?: UseNotificationsReturn;
 }
 
 const Settings: React.FC<SettingsProps> = ({ 
@@ -66,14 +91,44 @@ const Settings: React.FC<SettingsProps> = ({
     setActivities,
     testHistory = [],
     onOpenTest,
-    onOpenTestResult
+    onOpenTestResult,
+    notificationControl
 }) => {
     const [exportDialogOpen, setExportDialogOpen] = useState(false);
     const [importDialogOpen, setImportDialogOpen] = useState(false);
     const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
     const [importData, setImportData] = useState('');
-    const [alertMessage, setAlertMessage] = useState<{ type: 'success' | 'error', message: string } | null>(null);
+    const [alertMessage, setAlertMessage] = useState<{ type: 'success' | 'error' | 'info' | 'warning', message: string } | null>(null);
     const [storageInfo, setStorageInfo] = useState(StorageManager.getStorageInfo());
+    const [relayInput, setRelayInput] = useState<string>(
+        settings.pushSettings?.pushRelayUrl || process.env.REACT_APP_PUSH_RELAY_URL || ''
+    );
+    const [isTestingPush, setIsTestingPush] = useState(false);
+
+    const capabilities = notificationControl?.capabilities || PWAManager.getCapabilities();
+    const currentPermission: NotificationPermission =
+        notificationControl?.permission ??
+        (typeof window !== 'undefined' && 'Notification' in window
+            ? Notification.permission
+            : 'default');
+    const activeRelayUrl = notificationControl?.relayUrl ?? getPushRelayUrl(settings);
+    const isSyncingPush = notificationControl?.isSyncing ?? false;
+    const syncError = notificationControl?.syncError ?? null;
+    const deliveryMode = notificationControl?.deliveryMode ?? (
+        !settings.notificationsEnabled
+            ? 'disabled'
+            : capabilities.requiresHomeScreenForPush
+                ? 'ios-install-needed'
+                : currentPermission !== 'granted'
+                    ? 'permission-needed'
+                    : activeRelayUrl && settings.pushSettings?.lastSyncedAt
+                        ? 'web-push'
+                        : 'local-fallback'
+    );
+    const selectedDays =
+        settings.reminderDays && settings.reminderDays.length > 0
+            ? settings.reminderDays
+            : ALL_DAYS_OF_WEEK;
 
     const handleSettingChange = (key: keyof SettingsType, value: any) => {
         setSettings(prev => ({
@@ -123,15 +178,26 @@ const Settings: React.FC<SettingsProps> = ({
     };
 
     const handleDeleteAllData = () => {
+        PushRelayClient.unsubscribeAndDeleteSchedule(settings).catch((error) => {
+            console.warn('Ошибка отписки от Push при удалении данных:', error);
+        });
+        NotificationDB.clear().catch((error) => {
+            console.warn('Ошибка очистки IndexedDB при удалении данных:', error);
+        });
         StorageManager.clearAllData();
         if (setActivities) {
             setActivities([]);
         }
+        const hasGrantedPermission =
+            typeof window !== 'undefined' && 'Notification' in window
+                ? Notification.permission === 'granted'
+                : false;
         setSettings({
-            notificationsEnabled: true,
+            notificationsEnabled: hasGrantedPermission,
             theme: 'light',
             defaultActivityDuration: 30,
             reminderTime: '09:00',
+            reminderDays: ALL_DAYS_OF_WEEK.slice(),
             testSettings: {
                 hasCompletedFirstTest: false,
                 showTestReminderPopup: true,
@@ -158,7 +224,9 @@ const Settings: React.FC<SettingsProps> = ({
 
     const handleNotificationToggle = async (enabled: boolean) => {
         if (enabled) {
-            const hasPermission = await NotificationManager.requestPermission();
+            const hasPermission = notificationControl
+                ? (await notificationControl.enableNotifications()).granted
+                : await NotificationManager.requestPermission();
             if (!hasPermission) {
                 setAlertMessage({ 
                     type: 'error', 
@@ -166,27 +234,189 @@ const Settings: React.FC<SettingsProps> = ({
                 });
                 return;
             }
+            if (!notificationControl) {
+                handleSettingChange('notificationsEnabled', true);
+            }
+            setAlertMessage({
+                type: 'success',
+                message: 'Уведомления включены!'
+            });
+            return;
         }
-        handleSettingChange('notificationsEnabled', enabled);
+
+        if (notificationControl) {
+            await notificationControl.disableNotifications();
+        } else {
+            handleSettingChange('notificationsEnabled', false);
+            PushRelayClient.unsubscribeAndDeleteSchedule(settings).catch(() => undefined);
+        }
     };
 
-    const formatTime = (timeString: string) => {
-        if (!timeString) return '';
-        const [hours, minutes] = timeString.split(':');
-        return `${hours}:${minutes}`;
+    const handleGrantNotificationPermission = async () => {
+        const result = notificationControl
+            ? await notificationControl.enableNotifications()
+            : { granted: await NotificationManager.requestPermission(), syncResult: null };
+
+        if (result.granted) {
+            if (!notificationControl) {
+                handleSettingChange('notificationsEnabled', true);
+            }
+            setAlertMessage({
+                type: 'success',
+                message: result.syncResult?.synced
+                    ? 'Разрешение выдано, фоновый Web Push синхронизирован!'
+                    : 'Разрешение на уведомления выдано!'
+            });
+        } else {
+            setAlertMessage({
+                type: 'error',
+                message: 'Доступ к уведомлениям отклонён. Разрешите уведомления в настройках браузера или ОС.'
+            });
+        }
+    };
+
+    const handleToggleReminderDay = (dayValue: number) => {
+        const exists = selectedDays.indexOf(dayValue) !== -1;
+        if (exists && selectedDays.length <= 1) {
+            setAlertMessage({
+                type: 'warning',
+                message: 'Должен быть выбран хотя бы один день недели для напоминаний.'
+            });
+            return;
+        }
+        const updatedDays = exists
+            ? selectedDays.filter((day) => day !== dayValue)
+            : selectedDays.concat(dayValue);
+        handleSettingChange('reminderDays', updatedDays);
     };
 
     const handleTestNotification = async () => {
         try {
-            await NotificationManager.sendDailyReminder();
-            setAlertMessage({ 
-                type: 'success', 
-                message: 'Тестовое уведомление отправлено!' 
-            });
+            const sent = notificationControl
+                ? await notificationControl.sendTestNotification()
+                : await NotificationManager.sendDailyReminder('test');
+            if (sent) {
+                setAlertMessage({ 
+                    type: 'success', 
+                    message: 'Тестовое уведомление отправлено!' 
+                });
+            } else {
+                setAlertMessage({
+                    type: 'error',
+                    message: 'Не удалось отправить уведомление. Разрешите уведомления в браузере.'
+                });
+            }
         } catch (error) {
             setAlertMessage({ 
                 type: 'error', 
                 message: 'Ошибка отправки уведомления. Проверьте разрешения в браузере.' 
+            });
+        }
+    };
+
+    const handleBackgroundTestPush = async () => {
+        setIsTestingPush(true);
+        try {
+            if (notificationControl) {
+                await notificationControl.sendBackgroundTestPush();
+            } else {
+                await PushRelayClient.sendRemoteTestPush(settings, 5000);
+            }
+            setAlertMessage({
+                type: 'info',
+                message: 'Тестовый Push запланирован! Заблокируйте экран или сверните браузер — уведомление придёт через 5 секунд.'
+            });
+        } catch (error: any) {
+            setAlertMessage({
+                type: 'error',
+                message: error?.message || 'Не удалось отправить фоновый Push-тест.'
+            });
+        } finally {
+            setIsTestingPush(false);
+        }
+    };
+
+    const handleExportCalendarICS = () => {
+        try {
+            CalendarReminderExporter.downloadICS(settings, activities);
+            setAlertMessage({
+                type: 'success',
+                message: 'Файл календаря .ics сохранён! Откройте его, чтобы добавить офлайн-напоминание.'
+            });
+        } catch (error) {
+            setAlertMessage({
+                type: 'error',
+                message: 'Не удалось создать файл календаря .ics'
+            });
+        }
+    };
+
+    const handleSavePushRelay = async () => {
+        const trimmedUrl = relayInput.trim().replace(/\/+$/, '');
+        if (trimmedUrl) {
+            const isValidUrl =
+                trimmedUrl.indexOf('https://') === 0 ||
+                trimmedUrl.indexOf('http://localhost') === 0 ||
+                trimmedUrl.indexOf('http://127.0.0.1') === 0;
+            if (!isValidUrl) {
+                setAlertMessage({
+                    type: 'error',
+                    message: 'URL Push-сервера должен начинаться с https:// (или http://localhost для отладки).'
+                });
+                return;
+            }
+        }
+
+        const nextSettings: SettingsType = {
+            ...settings,
+            pushSettings: {
+                ...(settings.pushSettings || {}),
+                pushRelayUrl: trimmedUrl || undefined,
+                lastSyncedAt: undefined,
+                subscriptionId: undefined,
+                vapidPublicKey: undefined
+            }
+        };
+
+        setSettings(nextSettings);
+        setRelayInput(trimmedUrl);
+
+        if (!trimmedUrl) {
+            await PushRelayClient.unsubscribeAndDeleteSchedule(settings).catch(() => undefined);
+            setAlertMessage({
+                type: 'info',
+                message: 'Push-сервер отключён. Используется локальный режим уведомлений.'
+            });
+            return;
+        }
+
+        if (nextSettings.notificationsEnabled && currentPermission === 'granted') {
+            try {
+                const result = notificationControl
+                    ? await notificationControl.syncPushSchedule(nextSettings)
+                    : await PushRelayClient.subscribeAndSyncSchedule(nextSettings);
+
+                if (result && result.synced) {
+                    setAlertMessage({
+                        type: 'success',
+                        message: 'Push-сервер подключён и расписание успешно синхронизировано!'
+                    });
+                } else {
+                    setAlertMessage({
+                        type: 'warning',
+                        message: result?.error || 'Настройки сохранены, но синхронизация не завершена.'
+                    });
+                }
+            } catch (error: any) {
+                setAlertMessage({
+                    type: 'error',
+                    message: error?.message || 'Не удалось подключиться к Push-серверу.'
+                });
+            }
+        } else {
+            setAlertMessage({
+                type: 'success',
+                message: 'URL Push-сервера сохранён. Выдайте разрешение на уведомления для синхронизации.'
             });
         }
     };
@@ -198,25 +428,29 @@ const Settings: React.FC<SettingsProps> = ({
             : null;
         
         let message = '';
+        const channelLabel =
+            deliveryMode === 'web-push'
+                ? 'канал: фоновый Web Push + локальный резерв'
+                : 'канал: локальный таймер/при открытии';
         
         switch (status.permission) {
             case 'granted':
                 if (status.scheduled && nextInfo) {
                     const hoursUntil = Math.round(nextInfo.timeUntilNext / (1000 * 60 * 60));
-                    message = `✅ Уведомления разрешены и запланированы на ${settings.reminderTime}. Следующее через ~${hoursUntil}ч`;
+                    message = `✅ Уведомления разрешены (${channelLabel}). Напоминание в ${settings.reminderTime}, следующее через ~${hoursUntil}ч`;
                 } else {
-                    message = '✅ Уведомления разрешены, но не запланированы. Сохраните настройки для активации.';
+                    message = `✅ Уведомления разрешены (${channelLabel}), расписание активируется автоматически.`;
                 }
                 break;
             case 'denied':
                 message = '❌ Уведомления заблокированы. Разрешите в настройках браузера.';
                 break;
             case 'default':
-                message = '⚠️ Разрешение на уведомления не запрошено. Включите уведомления в настройках.';
+                message = '⚠️ Разрешение на уведомления не запрошено. Нажмите «Разрешить уведомления».';
                 break;
         }
         
-        console.log('📊 Статус уведомлений:', status, nextInfo);
+        console.log('📊 Статус уведомлений:', status, nextInfo, { deliveryMode, activeRelayUrl });
         
         setAlertMessage({ 
             type: status.permission === 'granted' ? 'success' : 'error', 
@@ -261,10 +495,100 @@ const Settings: React.FC<SettingsProps> = ({
                 {/* Основные настройки */}
                 <Card sx={{ mb: 2 }}>
                     <CardContent>
-                        <Typography variant="h6" sx={{ mb: 2, display: 'flex', alignItems: 'center', gap: 1 }}>
-                            <Notifications color="primary" />
-                            Уведомления и напоминания
-                        </Typography>
+                        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1, mb: 2 }}>
+                            <Typography variant="h6" sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                                <Notifications color="primary" />
+                                Уведомления и напоминания
+                            </Typography>
+
+                            {isSyncingPush ? (
+                                <Chip
+                                    size="small"
+                                    icon={<CircularProgress size={14} />}
+                                    label="Синхронизация..."
+                                    variant="outlined"
+                                />
+                            ) : deliveryMode === 'web-push' ? (
+                                <Chip
+                                    size="small"
+                                    color="success"
+                                    icon={<CloudDone />}
+                                    label="Фоновый Web Push активен"
+                                />
+                            ) : deliveryMode === 'local-fallback' ? (
+                                <Chip
+                                    size="small"
+                                    color="info"
+                                    label="Локальный режим (без Push-сервера)"
+                                />
+                            ) : deliveryMode === 'permission-needed' ? (
+                                <Chip
+                                    size="small"
+                                    color="warning"
+                                    label="Требуется разрешение браузера"
+                                />
+                            ) : deliveryMode === 'ios-install-needed' ? (
+                                <Chip
+                                    size="small"
+                                    color="warning"
+                                    label="Установите PWA на экран «Домой»"
+                                />
+                            ) : (
+                                <Chip
+                                    size="small"
+                                    label="Отключены"
+                                    variant="outlined"
+                                />
+                            )}
+                        </Box>
+
+                        {capabilities.requiresHomeScreenForPush && (
+                            <Alert
+                                severity="warning"
+                                icon={<WarningAmber />}
+                                sx={{ mb: 2 }}
+                                action={
+                                    <Button
+                                        color="inherit"
+                                        size="small"
+                                        onClick={handleExportCalendarICS}
+                                    >
+                                        В Календарь
+                                    </Button>
+                                }
+                            >
+                                На iPhone/iPad фоновые Push-уведомления работают только после установки приложения: нажмите «Поделиться» → «На экран „Домой“». Или добавьте напоминание в системный Календарь (.ics).
+                            </Alert>
+                        )}
+
+                        {settings.notificationsEnabled && currentPermission !== 'granted' && (
+                            <Alert
+                                severity={currentPermission === 'denied' ? 'error' : 'info'}
+                                sx={{ mb: 2 }}
+                                action={
+                                    currentPermission !== 'denied' ? (
+                                        <Button
+                                            color="primary"
+                                            size="small"
+                                            variant="contained"
+                                            onClick={handleGrantNotificationPermission}
+                                        >
+                                            Разрешить уведомления
+                                        </Button>
+                                    ) : undefined
+                                }
+                            >
+                                {currentPermission === 'denied'
+                                    ? 'Уведомления заблокированы в браузере. Разрешите их в настройках сайта (иконка замка рядом с адресом), чтобы получать напоминания.'
+                                    : 'Нажмите «Разрешить уведомления», чтобы браузер и телефон могли показывать напоминания об отдыхе.'}
+                            </Alert>
+                        )}
+
+                        {syncError && settings.notificationsEnabled && (
+                            <Alert severity="warning" sx={{ mb: 2 }}>
+                                Фоновый Push-сервер временно недоступен ({syncError}). Локальные напоминания в открытом приложении продолжают работать.
+                            </Alert>
+                        )}
                         
                         <FormControlLabel
                             control={
@@ -289,8 +613,30 @@ const Settings: React.FC<SettingsProps> = ({
                                     helperText="Время ежедневных напоминаний о запланированных активностях"
                                     sx={{ mb: 2 }}
                                 />
+
+                                <Box sx={{ mb: 2 }}>
+                                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
+                                        Дни недели для напоминаний
+                                    </Typography>
+                                    <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
+                                        {WEEKDAY_OPTIONS.map((day) => {
+                                            const isSelected = selectedDays.indexOf(day.value) !== -1;
+                                            return (
+                                                <Chip
+                                                    key={day.value}
+                                                    label={day.label}
+                                                    size="small"
+                                                    clickable
+                                                    color={isSelected ? 'primary' : 'default'}
+                                                    variant={isSelected ? 'filled' : 'outlined'}
+                                                    onClick={() => handleToggleReminderDay(day.value)}
+                                                />
+                                            );
+                                        })}
+                                    </Stack>
+                                </Box>
                                 
-                                <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                                <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mb: 2 }}>
                                     <Button
                                         size="small"
                                         variant="outlined"
@@ -298,6 +644,17 @@ const Settings: React.FC<SettingsProps> = ({
                                         startIcon={<Notifications />}
                                     >
                                         Тест уведомления
+                                    </Button>
+
+                                    <Button
+                                        size="small"
+                                        variant="outlined"
+                                        color="secondary"
+                                        onClick={handleBackgroundTestPush}
+                                        disabled={!activeRelayUrl || currentPermission !== 'granted' || isTestingPush}
+                                        startIcon={<NotificationsActive />}
+                                    >
+                                        {isTestingPush ? 'Отправка...' : 'Тест в фоне (5 сек)'}
                                     </Button>
                                     
                                     <Button
@@ -308,7 +665,47 @@ const Settings: React.FC<SettingsProps> = ({
                                     >
                                         Статус
                                     </Button>
+
+                                    <Button
+                                        size="small"
+                                        variant="outlined"
+                                        onClick={handleExportCalendarICS}
+                                        startIcon={<CalendarMonth />}
+                                    >
+                                        В Календарь (.ics)
+                                    </Button>
                                 </Box>
+
+                                <Accordion variant="outlined">
+                                    <AccordionSummary expandIcon={<ExpandMore />}>
+                                        <Typography variant="body2" sx={{ fontWeight: 500 }}>
+                                            Настройка Push-сервера (облачный будильник)
+                                        </Typography>
+                                    </AccordionSummary>
+                                    <AccordionDetails>
+                                        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1.5 }}>
+                                            Сервер хранит только анонимный токен браузера и время будильника; все ваши активности остаются только на устройстве.
+                                        </Typography>
+                                        <TextField
+                                            label="URL Push-сервера"
+                                            placeholder="https://<project-ref>.supabase.co/functions/v1/push-relay"
+                                            helperText="Можно указать URL Supabase проекта (https://<ref>.supabase.co) или полный адрес Edge Function"
+                                            value={relayInput}
+                                            onChange={(e) => setRelayInput(e.target.value)}
+                                            fullWidth
+                                            size="small"
+                                            sx={{ mb: 1.5 }}
+                                        />
+                                        <Button
+                                            size="small"
+                                            variant="contained"
+                                            onClick={handleSavePushRelay}
+                                            disabled={isSyncingPush}
+                                        >
+                                            Сохранить и синхронизировать
+                                        </Button>
+                                    </AccordionDetails>
+                                </Accordion>
                             </>
                         )}
                     </CardContent>

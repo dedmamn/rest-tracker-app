@@ -100,13 +100,13 @@
             }, 500);
         });
         
-        // Регистрация Service Worker для PWA (только в продакшене)
-        if ('serviceWorker' in navigator && 
-            window.location.protocol === 'https:' && 
-            !window.location.hostname.includes('localhost') &&
-            !window.location.hostname.includes('127.0.0.1')) {
+        // Регистрация Service Worker для PWA (в продакшене и на localhost)
+        if ('serviceWorker' in navigator &&
+            (window.location.protocol === 'https:' ||
+             window.location.hostname === 'localhost' ||
+             window.location.hostname === '127.0.0.1')) {
             window.addEventListener('load', function() {
-                navigator.serviceWorker.register('/rest-tracker-app/service-worker.js')
+                navigator.serviceWorker.register('%PUBLIC_URL%/service-worker.js')
                     .then(function(registration) {
                         console.log('SW registered: ', registration);
                     })
@@ -115,18 +115,7 @@
                     });
             });
         } else {
-            console.log('🚫 Service Worker отключен в режиме разработки');
-            
-            // Удаляем существующий SW если он был зарегистрирован ранее
-            if ('serviceWorker' in navigator) {
-                navigator.serviceWorker.getRegistrations().then(function(registrations) {
-                    for(let registration of registrations) {
-                        registration.unregister().then(function(boolean) {
-                            console.log('🗑️ Service Worker удален:', boolean);
-                        });
-                    }
-                });
-            }
+            console.log('🚫 Service Worker недоступен на текущем протоколе');
         }
     </script>
 </body>

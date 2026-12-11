@@ -28,7 +28,8 @@ const App = () => {
     } = useDataManager();
 
     // Инициализация системы уведомлений
-    const { sendTestNotification, getNotificationStatus, clearNotifications } = useNotifications({ settings });
+    const notificationControl = useNotifications({ settings, setSettings });
+    const { getNotificationStatus } = notificationControl;
 
     // Инициализация системы тестов
     const {
@@ -112,7 +113,7 @@ const App = () => {
     return (
         <ThemeProvider theme={theme}>
             <CssBaseline />
-            <Router basename={process.env.NODE_ENV === 'production' ? "/rest-tracker-app" : ""}>
+            <Router basename={process.env.PUBLIC_URL || ""}>
                 <Box sx={{ 
                     minHeight: '100vh',
                     backgroundColor: theme.palette.background.default,
@@ -175,6 +176,7 @@ const App = () => {
                                         testHistory={testHistory}
                                         onOpenTest={openTestModal}
                                         onOpenTestResult={openResultsModal}
+                                        notificationControl={notificationControl}
                                     />
                                 } 
                             />

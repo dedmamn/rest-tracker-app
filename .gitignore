@@ -45,3 +45,10 @@ pids
 # Logs
 logs
 *.log
+
+# Supabase Push Relay
+supabase/node_modules
+supabase/.branches
+supabase/.temp
+supabase/.env
+supabase/.env.local
