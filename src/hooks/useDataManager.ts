@@ -1,6 +1,7 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { v4 as uuidv4 } from 'uuid';
 import { Activity, Settings } from '../types';
-import { StorageManager } from '../utils/storage';
+import { StorageManager, getDefaultSettings, mergeWithDefaultSettings } from '../utils/storage';
 import { DataMigration } from '../utils/dataMigration';
 
 interface UseDataManagerReturn {
@@ -18,89 +19,58 @@ interface UseDataManagerReturn {
     getStorageInfo: () => { used: number; total: number; percentage: number };
 }
 
-const defaultSettings: Settings = {
-    notificationsEnabled: true,
-    theme: 'light',
-    defaultActivityDuration: 30,
-    reminderTime: '09:00',
-    testSettings: {
-        hasCompletedFirstTest: false,
-        showTestReminderPopup: true,
-        testHistory: []
-    }
-};
-
 export const useDataManager = (): UseDataManagerReturn => {
     const [activities, setActivities] = useState<Activity[]>([]);
-    const [settings, setSettings] = useState<Settings>(defaultSettings);
+    const [settings, setSettings] = useState<Settings>(() => getDefaultSettings());
+    const [isInitialized, setIsInitialized] = useState(false);
+    const skipNextSaveRef = useRef(false);
 
     // Загрузка данных при инициализации
     useEffect(() => {
         let loadedData = StorageManager.loadData();
-        
+
         // Если данных нет, пытаемся мигрировать из старых ключей
         if (!loadedData && DataMigration.hasOldData()) {
-            console.log('🔄 Обнаружены старые данные, начинаем миграцию...');
             DataMigration.showOldDataInfo();
             loadedData = DataMigration.migrateAllData();
         }
-        
-        if (loadedData) {
-            setActivities(loadedData.activities);
-            // Мерджим загруженные настройки с дефолтными, чтобы гарантировать наличие всех полей
-            const mergedSettings: Settings = {
-                ...defaultSettings,
-                ...loadedData.settings,
-                testSettings: {
-                    ...defaultSettings.testSettings,
-                    ...(loadedData.settings.testSettings || {})
-                }
-            };
-            setSettings(mergedSettings);
-            console.log('✅ Данные успешно загружены:', {
-                activities: loadedData.activities.length,
-                theme: mergedSettings.theme
-            });
-        } else {
-            console.log('📝 Начинаем с пустыми данными');
-        }
-    }, []);
 
-    // Флаг для отслеживания инициализации
-    const [isInitialized, setIsInitialized] = useState(false);
+        if (loadedData) {
+            skipNextSaveRef.current = true;
+            setActivities(loadedData.activities);
+            setSettings(mergeWithDefaultSettings(loadedData.settings));
+        }
+
+        setIsInitialized(true);
+    }, []);
 
     // Автоматическое сохранение при изменении данных
     useEffect(() => {
-        if (isInitialized) {
-            StorageManager.saveData(activities, settings);
-            
-            // Умный backup (раз в день вечером)
-            StorageManager.createSmartBackup(activities, settings);
-        }
-    }, [activities, settings, isInitialized]);
+        if (!isInitialized) return;
 
-    // Устанавливаем флаг инициализации после первой загрузки
-    useEffect(() => {
-        const timer = setTimeout(() => {
-            setIsInitialized(true);
-        }, 100);
-        return () => clearTimeout(timer);
-    }, []);
+        if (skipNextSaveRef.current) {
+            skipNextSaveRef.current = false;
+            return;
+        }
+
+        StorageManager.saveData(activities, settings);
+        StorageManager.createSmartBackup(activities, settings);
+    }, [activities, settings, isInitialized]);
 
     // Добавление новой активности
     const addActivity = useCallback((activityData: Omit<Activity, 'id'>) => {
         const newActivity: Activity = {
             ...activityData,
-            id: Date.now().toString() + Math.random().toString(36).substr(2, 9),
+            id: uuidv4()
         };
         setActivities(prev => [...prev, newActivity]);
     }, []);
 
     // Обновление активности
     const updateActivity = useCallback((id: string, updates: Partial<Activity>) => {
-        setActivities(prev => 
-            prev.map(activity => 
-                activity.id === id 
+        setActivities(prev =>
+            prev.map(activity =>
+                activity.id === id
                     ? { ...activity, ...updates }
                     : activity
             )
@@ -121,14 +91,14 @@ export const useDataManager = (): UseDataManagerReturn => {
     const importData = useCallback((jsonString: string) => {
         const importedData = StorageManager.importData(jsonString);
         setActivities(importedData.activities);
-        setSettings(importedData.settings);
+        setSettings(mergeWithDefaultSettings(importedData.settings));
     }, []);
 
     // Очистка всех данных
     const clearAllData = useCallback(() => {
         StorageManager.clearAllData();
         setActivities([]);
-        setSettings(defaultSettings);
+        setSettings(getDefaultSettings());
     }, []);
 
     // Создание резервной копии

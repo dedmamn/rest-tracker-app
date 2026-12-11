@@ -29,37 +29,63 @@ interface ActivityFormProps {
     onClose: () => void;
     onSubmit: (activity: Activity) => void;
     editActivity?: Activity;
+    defaultDuration?: number;
 }
 
-const ActivityForm: React.FC<ActivityFormProps> = ({ 
-    open, 
-    onClose, 
-    onSubmit, 
-    editActivity 
+const DEFAULT_RECURRENCE: Recurrence = {
+    frequency: 'weekly',
+    interval: 1,
+    daysOfWeek: []
+};
+
+const ActivityForm: React.FC<ActivityFormProps> = ({
+    open,
+    onClose,
+    onSubmit,
+    editActivity,
+    defaultDuration = 30
 }) => {
-    const [name, setName] = useState(editActivity?.name || '');
-    const [description, setDescription] = useState(editActivity?.description || '');
-    const [activityType, setActivityType] = useState<ActivityType>(
-        editActivity?.type || ActivityType.PHYSICAL
-    );
-    const [duration, setDuration] = useState<number | string>(editActivity?.duration || 30);
-    const [hasRecurrence, setHasRecurrence] = useState(!!editActivity?.recurrence);
-    const [recurrence, setRecurrence] = useState<Recurrence>(
-        editActivity?.recurrence || {
-            frequency: 'weekly',
-            interval: 1,
-            daysOfWeek: []
-        }
-    );
+    const [name, setName] = useState('');
+    const [description, setDescription] = useState('');
+    const [activityType, setActivityType] = useState<ActivityType>(ActivityType.PHYSICAL);
+    const [duration, setDuration] = useState<number | string>(defaultDuration);
+    const [hasRecurrence, setHasRecurrence] = useState(false);
+    const [recurrence, setRecurrence] = useState<Recurrence>(DEFAULT_RECURRENCE);
+    const [isActive, setIsActive] = useState(true);
     const [inputMode, setInputMode] = useState<'predefined' | 'custom'>('predefined');
 
-    // Эффект для сброса формы при изменении типа активности
+    // Синхронизируем состояние формы при открытии или смене редактируемой активности
     useEffect(() => {
+        if (!open) return;
+
+        if (editActivity) {
+            setName(editActivity.name);
+            setDescription(editActivity.description || '');
+            setActivityType(editActivity.type);
+            setDuration(editActivity.duration ?? defaultDuration);
+            setHasRecurrence(Boolean(editActivity.recurrence));
+            setRecurrence(editActivity.recurrence || DEFAULT_RECURRENCE);
+            setIsActive(editActivity.isActive);
+            setInputMode('custom');
+        } else {
+            setName('');
+            setDescription('');
+            setActivityType(ActivityType.PHYSICAL);
+            setDuration(defaultDuration);
+            setHasRecurrence(false);
+            setRecurrence(DEFAULT_RECURRENCE);
+            setIsActive(true);
+            setInputMode('predefined');
+        }
+    }, [open, editActivity, defaultDuration]);
+
+    const handleTypeChange = (newType: ActivityType) => {
+        setActivityType(newType);
         if (!editActivity && inputMode === 'predefined') {
             setName('');
             setDescription('');
         }
-    }, [activityType, inputMode, editActivity]);
+    };
 
     const frequencyLabels = {
         daily: 'Ежедневно',
@@ -78,19 +104,32 @@ const ActivityForm: React.FC<ActivityFormProps> = ({
     ];
 
     const handleSubmit = () => {
-        // Convert duration to number, defaulting to 30 if empty or invalid
-        const finalDuration = typeof duration === 'string' && duration === '' ? 30 : Number(duration);
-        
+        const parsedDuration = typeof duration === 'string' && duration === ''
+            ? defaultDuration
+            : Number(duration);
+        const finalDuration = Number.isFinite(parsedDuration) && parsedDuration > 0
+            ? parsedDuration
+            : defaultDuration;
+
+        const normalizedRecurrence: Recurrence | undefined = hasRecurrence
+            ? {
+                ...recurrence,
+                interval: Number.isFinite(recurrence.interval) && recurrence.interval >= 1
+                    ? recurrence.interval
+                    : 1
+            }
+            : undefined;
+
         const activity: Activity = {
             id: editActivity?.id || uuidv4(),
-            name,
-            description: description || undefined,
+            name: name.trim(),
+            description: description.trim() || undefined,
             type: activityType,
             duration: finalDuration,
-            recurrence: hasRecurrence ? recurrence : undefined,
+            recurrence: normalizedRecurrence,
             createdAt: editActivity?.createdAt || new Date(),
             completedDates: editActivity?.completedDates || [],
-            isActive: true
+            isActive: editActivity ? isActive : true
         };
 
         onSubmit(activity);
@@ -98,27 +137,22 @@ const ActivityForm: React.FC<ActivityFormProps> = ({
     };
 
     const handleClose = () => {
-        // Сброс формы
         setName('');
         setDescription('');
         setActivityType(ActivityType.PHYSICAL);
-        setActivityType(ActivityType.PHYSICAL);
-        setDuration(30);
+        setDuration(defaultDuration);
         setHasRecurrence(false);
-        setRecurrence({
-            frequency: 'weekly',
-            interval: 1,
-            daysOfWeek: []
-        });
+        setRecurrence(DEFAULT_RECURRENCE);
+        setIsActive(true);
         setInputMode('predefined');
         onClose();
     };
 
-    const handlePredefinedActivitySelect = (selectedActivity: any) => {
+    const handlePredefinedActivitySelect = (selectedActivity: { name: string; description?: string; duration?: number } | null) => {
         if (selectedActivity) {
             setName(selectedActivity.name);
             setDescription(selectedActivity.description || '');
-            setDuration(selectedActivity.duration || 30);
+            setDuration(selectedActivity.duration || defaultDuration);
         } else {
             setName('');
             setDescription('');
@@ -135,8 +169,8 @@ const ActivityForm: React.FC<ActivityFormProps> = ({
     };
 
     return (
-        <Dialog 
-            open={open} 
+        <Dialog
+            open={open}
             onClose={handleClose}
             fullWidth
             maxWidth="sm"
@@ -150,14 +184,14 @@ const ActivityForm: React.FC<ActivityFormProps> = ({
             <DialogTitle sx={{ pb: 1 }}>
                 {editActivity ? 'Редактировать активность' : 'Новая активность отдыха'}
             </DialogTitle>
-            
+
             <DialogContent>
                 <Box sx={{ display: 'flex', flexDirection: 'column', gap: 3, pt: 1 }}>
                     <FormControl fullWidth>
                         <InputLabel>Тип отдыха</InputLabel>
                         <Select
                             value={activityType}
-                            onChange={(e) => setActivityType(e.target.value as ActivityType)}
+                            onChange={(e) => handleTypeChange(e.target.value as ActivityType)}
                             label="Тип отдыха"
                         >
                             {Object.entries(ACTIVITY_TYPE_LABELS).map(([key, label]) => (
@@ -170,8 +204,8 @@ const ActivityForm: React.FC<ActivityFormProps> = ({
 
                     {!editActivity && (
                         <Box sx={{ borderBottom: 1, borderColor: 'divider' }}>
-                            <Tabs 
-                                value={inputMode} 
+                            <Tabs
+                                value={inputMode}
                                 onChange={(_, newValue) => setInputMode(newValue)}
                                 aria-label="input mode tabs"
                             >
@@ -188,8 +222,8 @@ const ActivityForm: React.FC<ActivityFormProps> = ({
                             onChange={(_, value) => handlePredefinedActivitySelect(value)}
                             value={PREDEFINED_ACTIVITIES[activityType]?.find(item => item.name === name) || null}
                             renderInput={(params) => (
-                                <TextField 
-                                    {...params} 
+                                <TextField
+                                    {...params}
                                     label="Выберите активность"
                                     variant="outlined"
                                 />
@@ -237,7 +271,6 @@ const ActivityForm: React.FC<ActivityFormProps> = ({
                         value={duration}
                         onChange={(e) => {
                             const value = e.target.value;
-                            // Allow empty values during editing
                             if (value === '') {
                                 setDuration('');
                             } else {
@@ -251,9 +284,21 @@ const ActivityForm: React.FC<ActivityFormProps> = ({
                         inputProps={{ min: 5, max: 480 }}
                     />
 
+                    {editActivity && (
+                        <FormControlLabel
+                            control={
+                                <Switch
+                                    checked={isActive}
+                                    onChange={(e) => setIsActive(e.target.checked)}
+                                />
+                            }
+                            label={isActive ? 'Активная (показывать в списке)' : 'В архиве'}
+                        />
+                    )}
+
                     <FormControlLabel
                         control={
-                            <Switch 
+                            <Switch
                                 checked={hasRecurrence}
                                 onChange={(e) => setHasRecurrence(e.target.checked)}
                             />
@@ -283,7 +328,7 @@ const ActivityForm: React.FC<ActivityFormProps> = ({
                                         </Select>
                                     </FormControl>
                                 </Grid>
-                                
+
                                 <Grid item xs={6}>
                                     <TextField
                                         label="Каждые N дней/недель"
@@ -292,7 +337,7 @@ const ActivityForm: React.FC<ActivityFormProps> = ({
                                         value={recurrence.interval}
                                         onChange={(e) => setRecurrence(prev => ({
                                             ...prev,
-                                            interval: Number(e.target.value)
+                                            interval: Math.max(1, Number(e.target.value) || 1)
                                         }))}
                                         fullWidth
                                         inputProps={{ min: 1, max: 30 }}
@@ -328,8 +373,8 @@ const ActivityForm: React.FC<ActivityFormProps> = ({
                 <Button onClick={handleClose} color="inherit">
                     Отмена
                 </Button>
-                <Button 
-                    onClick={handleSubmit} 
+                <Button
+                    onClick={handleSubmit}
                     variant="contained"
                     disabled={!name.trim()}
                     sx={{ borderRadius: '8px' }}

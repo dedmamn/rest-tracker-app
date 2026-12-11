@@ -1,4 +1,4 @@
-import { Activity, Settings } from '../types';
+import { Activity, Settings, TestResult } from '../types';
 
 export interface AppData {
     activities: Activity[];
@@ -9,25 +9,78 @@ export interface AppData {
 
 const STORAGE_KEY = 'rest-tracker-data';
 const BACKUP_KEY = 'rest-tracker-backup';
+const LAST_BACKUP_TIME_KEY = 'lastBackupTime';
+const LAST_BACKUP_DISMISSED_KEY = 'lastBackupReminderDismissed';
 const VERSION = '1.0.0';
+
+const toValidDate = (value: unknown, fallback: Date = new Date()): Date => {
+    if (value instanceof Date) {
+        return isNaN(value.getTime()) ? fallback : value;
+    }
+    if (typeof value === 'string' || typeof value === 'number') {
+        const parsed = new Date(value);
+        return isNaN(parsed.getTime()) ? fallback : parsed;
+    }
+    return fallback;
+};
+
+const toIsoString = (value: unknown): string => {
+    return toValidDate(value).toISOString();
+};
+
+export const getDefaultSettings = (): Settings => ({
+    notificationsEnabled: true,
+    theme: 'light',
+    defaultActivityDuration: 30,
+    reminderTime: '09:00',
+    testSettings: {
+        hasCompletedFirstTest: false,
+        showTestReminderPopup: true,
+        testHistory: []
+    }
+});
+
+export const mergeWithDefaultSettings = (rawSettings?: Partial<Settings> | null): Settings => {
+    const defaults = getDefaultSettings();
+    const rawTestSettings = rawSettings?.testSettings;
+
+    const testHistory: TestResult[] = Array.isArray(rawTestSettings?.testHistory)
+        ? rawTestSettings!.testHistory.map((item) => ({
+            ...item,
+            completedAt: toValidDate(item.completedAt)
+        }))
+        : [];
+
+    return {
+        ...defaults,
+        ...(rawSettings || {}),
+        testSettings: {
+            ...defaults.testSettings,
+            ...(rawTestSettings || {}),
+            testHistory
+        }
+    };
+};
 
 export class StorageManager {
     // Сохранение данных
     static saveData(activities: Activity[], settings: Settings): void {
         const data: AppData = {
             activities: this.serializeActivities(activities),
-            settings,
+            settings: this.serializeSettings(settings),
             version: VERSION,
             lastBackup: new Date().toISOString()
         };
 
         try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-            console.log('✅ Данные сохранены:', { 
-                activities: activities.length, 
-                settings: settings.theme,
-                key: STORAGE_KEY 
-            });
+            if (process.env.NODE_ENV === 'development') {
+                console.log('✅ Данные сохранены:', {
+                    activities: activities.length,
+                    settings: settings.theme,
+                    key: STORAGE_KEY
+                });
+            }
         } catch (error) {
             console.error('❌ Ошибка сохранения данных:', error);
             throw new Error('Не удалось сохранить данные');
@@ -37,16 +90,12 @@ export class StorageManager {
     // Загрузка данных
     static loadData(): { activities: Activity[]; settings: Settings } | null {
         try {
-            // Сначала пытаемся загрузить из основного ключа
-            let dataString = localStorage.getItem(STORAGE_KEY);
-            
+            const dataString = localStorage.getItem(STORAGE_KEY);
+
             // Если основных данных нет, пытаемся восстановить из backup
             if (!dataString) {
-                console.log('🔄 Основные данные не найдены, проверяем backup...');
                 const backupData = this.loadBackup();
                 if (backupData) {
-                    console.log('✅ Данные восстановлены из backup');
-                    // Сохраняем восстановленные данные в основной ключ
                     this.saveData(backupData.activities, backupData.settings);
                     return backupData;
                 }
@@ -54,32 +103,22 @@ export class StorageManager {
             }
 
             const data: AppData = JSON.parse(dataString);
-            
+
             // Проверка версии и миграция данных при необходимости
             if (data.version !== VERSION) {
-                console.log('🔄 Обнаружена старая версия данных, выполняется миграция...');
                 const migratedData = this.migrateData(data);
                 this.saveData(migratedData.activities, migratedData.settings);
                 return migratedData;
             }
 
-            const result = {
+            return {
                 activities: this.deserializeActivities(data.activities || []),
-                settings: data.settings || this.getDefaultSettings()
+                settings: mergeWithDefaultSettings(data.settings)
             };
-
-            console.log('✅ Данные загружены:', { 
-                activities: result.activities.length,
-                settings: result.settings.theme,
-                key: STORAGE_KEY
-            });
-
-            return result;
         } catch (error) {
             console.error('❌ Ошибка загрузки данных:', error);
             const backupData = this.loadBackup();
             if (backupData) {
-                console.log('✅ Данные восстановлены из backup после ошибки');
                 return backupData;
             }
             return null;
@@ -90,14 +129,13 @@ export class StorageManager {
     static createBackup(activities: Activity[], settings: Settings): void {
         const backupData: AppData = {
             activities: this.serializeActivities(activities),
-            settings,
+            settings: this.serializeSettings(settings),
             version: VERSION,
             lastBackup: new Date().toISOString()
         };
 
         try {
             localStorage.setItem(BACKUP_KEY, JSON.stringify(backupData));
-            console.log('🗄️ Резервная копия создана');
         } catch (error) {
             console.error('❌ Ошибка создания резервной копии:', error);
         }
@@ -107,28 +145,26 @@ export class StorageManager {
     static createSmartBackup(activities: Activity[], settings: Settings): void {
         const now = new Date();
         const hour = now.getHours();
-        
+
         // Backup только вечером (22:00-23:59)
         if (hour < 22) {
             return;
         }
 
-        const lastBackupTime = localStorage.getItem('lastBackupTime');
-        
+        const lastBackupTime = localStorage.getItem(LAST_BACKUP_TIME_KEY);
+
         // Проверяем, прошло ли больше 20 часов с последнего backup
         if (lastBackupTime) {
             const timeDiff = now.getTime() - new Date(lastBackupTime).getTime();
             const hoursDiff = timeDiff / (1000 * 60 * 60);
-            
+
             if (hoursDiff < 20) {
-                return; // Еще рано для backup
+                return;
             }
         }
 
-        // Создаем backup
         this.createBackup(activities, settings);
-        localStorage.setItem('lastBackupTime', now.toISOString());
-        console.log('🌙 Создан вечерний backup');
+        localStorage.setItem(LAST_BACKUP_TIME_KEY, now.toISOString());
     }
 
     // Восстановление из резервной копии
@@ -136,16 +172,14 @@ export class StorageManager {
         try {
             const backupString = localStorage.getItem(BACKUP_KEY);
             if (!backupString) {
-                console.log('🔍 Backup не найден');
                 return null;
             }
 
             const backup: AppData = JSON.parse(backupString);
-            console.log('📦 Данные восстановлены из резервной копии');
-            
+
             return {
                 activities: this.deserializeActivities(backup.activities || []),
-                settings: backup.settings || this.getDefaultSettings()
+                settings: mergeWithDefaultSettings(backup.settings)
             };
         } catch (error) {
             console.error('❌ Ошибка восстановления из резервной копии:', error);
@@ -156,8 +190,8 @@ export class StorageManager {
     // Экспорт данных в JSON
     static exportData(activities: Activity[], settings: Settings): string {
         const exportData: AppData = {
-            activities,
-            settings,
+            activities: this.serializeActivities(activities),
+            settings: this.serializeSettings(settings),
             version: VERSION,
             lastBackup: new Date().toISOString()
         };
@@ -169,20 +203,18 @@ export class StorageManager {
     static importData(jsonString: string): { activities: Activity[]; settings: Settings } {
         try {
             const importedData: AppData = JSON.parse(jsonString);
-            
-            // Валидация данных
+
             if (!this.validateImportedData(importedData)) {
                 throw new Error('Неверный формат данных');
             }
 
-            // Миграция данных при необходимости
             if (importedData.version !== VERSION) {
                 return this.migrateData(importedData);
             }
 
             return {
-                activities: importedData.activities || [],
-                settings: importedData.settings || this.getDefaultSettings()
+                activities: this.deserializeActivities(importedData.activities || []),
+                settings: mergeWithDefaultSettings(importedData.settings)
             };
         } catch (error) {
             console.error('Ошибка импорта данных:', error);
@@ -194,25 +226,41 @@ export class StorageManager {
     private static serializeActivities(activities: Activity[]): any[] {
         return activities.map(activity => ({
             ...activity,
-            createdAt: activity.createdAt.toISOString(),
-            completedDates: activity.completedDates.map(date => date.toISOString()),
+            createdAt: toIsoString(activity.createdAt),
+            completedDates: (activity.completedDates || []).map(date => toIsoString(date)),
             recurrence: activity.recurrence ? {
                 ...activity.recurrence,
-                endDate: activity.recurrence.endDate ? activity.recurrence.endDate.toISOString() : undefined
+                endDate: activity.recurrence.endDate ? toIsoString(activity.recurrence.endDate) : undefined
             } : undefined
         }));
     }
 
+    // Сериализация настроек (преобразование Date в истории тестов в строки)
+    private static serializeSettings(settings: Settings): any {
+        return {
+            ...settings,
+            testSettings: settings.testSettings ? {
+                ...settings.testSettings,
+                testHistory: (settings.testSettings.testHistory || []).map(item => ({
+                    ...item,
+                    completedAt: toIsoString(item.completedAt)
+                }))
+            } : undefined
+        };
+    }
+
     // Десериализация активностей (преобразование строк в Date)
     private static deserializeActivities(activities: any[]): Activity[] {
+        if (!Array.isArray(activities)) return [];
         return activities.map(activity => ({
             ...activity,
-            createdAt: new Date(activity.createdAt),
-            completedDates: activity.completedDates ? 
-                activity.completedDates.map((dateStr: string) => new Date(dateStr)) : [],
+            createdAt: toValidDate(activity.createdAt),
+            completedDates: Array.isArray(activity.completedDates)
+                ? activity.completedDates.map((dateStr: unknown) => toValidDate(dateStr))
+                : [],
             recurrence: activity.recurrence ? {
                 ...activity.recurrence,
-                endDate: activity.recurrence.endDate ? new Date(activity.recurrence.endDate) : undefined
+                endDate: activity.recurrence.endDate ? toValidDate(activity.recurrence.endDate) : undefined
             } : undefined
         }));
     }
@@ -223,16 +271,18 @@ export class StorageManager {
             return false;
         }
 
-        // Проверка структуры activities
-        if (data.activities && Array.isArray(data.activities)) {
+        if (data.activities !== undefined && !Array.isArray(data.activities)) {
+            return false;
+        }
+
+        if (Array.isArray(data.activities)) {
             for (const activity of data.activities) {
-                if (!activity.id || !activity.name || !activity.type) {
+                if (!activity || !activity.id || !activity.name || !activity.type) {
                     return false;
                 }
             }
         }
 
-        // Проверка структуры settings
         if (data.settings && typeof data.settings === 'object') {
             const requiredSettingsFields = ['theme', 'notificationsEnabled'];
             for (const field of requiredSettingsFields) {
@@ -247,28 +297,13 @@ export class StorageManager {
 
     // Миграция данных между версиями
     private static migrateData(oldData: any): { activities: Activity[]; settings: Settings } {
-        // Миграция активностей (десериализация дат)
-        const activities = oldData.activities ? 
-            this.deserializeActivities(oldData.activities) : [];
+        const activities = oldData.activities
+            ? this.deserializeActivities(oldData.activities)
+            : [];
 
         return {
             activities,
-            settings: { ...this.getDefaultSettings(), ...oldData.settings }
-        };
-    }
-
-    // Получение настроек по умолчанию
-    private static getDefaultSettings(): Settings {
-        return {
-            notificationsEnabled: true,
-            theme: 'light',
-            defaultActivityDuration: 30,
-            reminderTime: '09:00',
-            testSettings: {
-                hasCompletedFirstTest: false,
-                showTestReminderPopup: true,
-                testHistory: []
-            }
+            settings: mergeWithDefaultSettings(oldData.settings)
         };
     }
 
@@ -276,14 +311,15 @@ export class StorageManager {
     static clearAllData(): void {
         localStorage.removeItem(STORAGE_KEY);
         localStorage.removeItem(BACKUP_KEY);
-        console.log('Все данные очищены');
+        localStorage.removeItem(LAST_BACKUP_TIME_KEY);
+        localStorage.removeItem(LAST_BACKUP_DISMISSED_KEY);
     }
 
     // Получение информации о размере хранилища
     static getStorageInfo(): { used: number; total: number; percentage: number } {
         let used = 0;
-        for (let key in localStorage) {
-            if (localStorage.hasOwnProperty(key)) {
+        for (const key in localStorage) {
+            if (Object.prototype.hasOwnProperty.call(localStorage, key)) {
                 used += localStorage[key].length;
             }
         }

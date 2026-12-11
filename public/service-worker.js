@@ -1,178 +1,157 @@
-const CACHE_NAME = 'rest-tracker-v2';
-const BASE_PATH = '/rest-tracker-app';
-const urlsToCache = [
-  BASE_PATH + '/',
-  BASE_PATH + '/manifest.json',
-  // Google Fonts
-  'https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&display=swap',
-  'https://fonts.googleapis.com/icon?family=Material+Icons'
+const CACHE_NAME = 'rest-tracker-v3';
+const SCOPE_PATH = new URL('./', self.registration.scope).pathname.replace(/\/$/, '');
+
+const APP_SHELL_URLS = [
+  `${SCOPE_PATH}/`,
+  `${SCOPE_PATH}/index.html`,
+  `${SCOPE_PATH}/manifest.json`,
+  `${SCOPE_PATH}/favicon.ico`,
+  `${SCOPE_PATH}/favicon.svg`,
+  `${SCOPE_PATH}/icon-192x192.png`,
+  `${SCOPE_PATH}/icon-512x512.png`
 ];
 
-// Установка Service Worker
-self.addEventListener('install', function(event) {
-  console.log('Service Worker: Установка');
-  event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then(function(cache) {
-        console.log('Service Worker: Кеширование файлов');
-        return cache.addAll(urlsToCache.map(url => {
-          return new Request(url, { 
-            mode: 'no-cors',
-            cache: 'reload'
-          });
-        })).catch(function(error) {
-          console.warn('Service Worker: Ошибка кеширования некоторых файлов:', error);
-          // Кешируем файлы по одному, игнорируя ошибки
-          return Promise.all(
-            urlsToCache.map(url => {
-              return cache.add(url).catch(err => {
-                console.warn(`Не удалось кешировать ${url}:`, err);
-              });
-            })
-          );
-        });
-      })
+const isStaticAssetRequest = (url) => {
+  return (
+    url.pathname.includes('/static/') ||
+    /\.(?:js|css|png|jpg|jpeg|svg|ico|woff2?|ttf|json)$/i.test(url.pathname) ||
+    url.hostname.includes('fonts.googleapis.com') ||
+    url.hostname.includes('fonts.gstatic.com')
   );
-  
-  // Форсируем активацию нового Service Worker
+};
+
+// Установка Service Worker
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.all(
+        APP_SHELL_URLS.map((url) =>
+          cache.add(new Request(url, { cache: 'reload' })).catch(() => undefined)
+        )
+      )
+    )
+  );
   self.skipWaiting();
 });
 
-// Активация Service Worker
-self.addEventListener('activate', function(event) {
-  console.log('Service Worker: Активация');
+// Активация Service Worker и удаление устаревших кэшей
+self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then(function(cacheNames) {
-      return Promise.all(
-        cacheNames.map(function(cacheName) {
+    caches.keys().then((cacheNames) =>
+      Promise.all(
+        cacheNames.map((cacheName) => {
           if (cacheName !== CACHE_NAME) {
-            console.log('Service Worker: Удаление старого кеша', cacheName);
             return caches.delete(cacheName);
           }
+          return undefined;
         })
-      );
-    })
+      )
+    ).then(() => self.clients.claim())
   );
-  
-  // Берем контроль над всеми клиентами
-  return self.clients.claim();
 });
 
-// Обработка запросов
-self.addEventListener('fetch', function(event) {
-  // Игнорируем запросы к chrome-extension, webpack dev server и другим схемам
-  if (!event.request.url.startsWith('http') || 
-      event.request.url.includes('webpack') ||
-      event.request.url.includes('hot-update') ||
-      event.request.url.includes('/ws')) {
+// Стратегия кэширования:
+// - Навигационные запросы (HTML): Network-First с fallback на кэш (для SPA-маршрутов и офлайн)
+// - Статические ресурсы (/static/js, /static/css, иконки, шрифты): Cache-First с дозаписью в кэш
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+
+  if (request.method !== 'GET') return;
+
+  if (
+    !request.url.startsWith('http') ||
+    request.url.includes('webpack') ||
+    request.url.includes('hot-update') ||
+    request.url.includes('/ws')
+  ) {
     return;
   }
 
-  // В development режиме не кешируем статические файлы
-  const isDev = event.request.url.includes('localhost:3000');
-  const isStaticAsset = event.request.url.includes('/static/');
-  
-  if (isDev && isStaticAsset) {
-    // В dev режиме всегда идем в сеть для статических файлов
-    event.respondWith(fetch(event.request));
+  const requestUrl = new URL(request.url);
+  const isDev = requestUrl.hostname === 'localhost' || requestUrl.hostname === '127.0.0.1';
+  if (isDev && requestUrl.pathname.includes('/static/')) {
     return;
   }
 
-  event.respondWith(
-    caches.match(event.request)
-      .then(function(response) {
-        // Возвращаем кешированную версию, если она есть
-        if (response) {
-          // Логируем только важные файлы, а не каждый запрос
-          const url = event.request.url;
-          if (url.includes('manifest.json') || url.includes('icon') || url === '/') {
-            console.log('Service Worker: Возврат из кеша', url.split('/').pop());
-          }
-          return response;
-        }
-
-        // Если нет в кеше, делаем сетевой запрос
-        return fetch(event.request).then(function(response) {
-          // Проверяем валидность ответа
-          if (!response || response.status !== 200 || response.type !== 'basic') {
-            return response;
-          }
-
-          // Клонируем ответ для кеширования только важных файлов
-          const url = event.request.url;
-          const shouldCache = url.includes('manifest.json') || 
-                            url.includes('icon') || 
-                            url.includes('fonts.googleapis.com') ||
-                            url === location.origin + BASE_PATH + '/';
-
-          if (shouldCache && event.request.method === 'GET') {
+  if (request.mode === 'navigate' || request.destination === 'document') {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response && response.status === 200) {
             const responseToCache = response.clone();
-            caches.open(CACHE_NAME)
-              .then(function(cache) {
-                cache.put(event.request, responseToCache);
-              });
-          }
-
-          return response;
-        }).catch(function(error) {
-          // Логируем только существенные ошибки
-          const url = event.request.url;
-          if (!url.includes('gstatic.com') && !url.includes('/ws')) {
-            console.log('Service Worker: Сетевой запрос неудачен', error);
-          }
-          
-          // Возвращаем офлайн страницу для навигационных запросов
-          if (event.request.destination === 'document') {
-            return caches.match(BASE_PATH + '/').then(function(response) {
-              return response || new Response('Приложение недоступно офлайн', {
-                status: 503,
-                statusText: 'Service Unavailable',
-                headers: new Headers({
-                  'Content-Type': 'text/html; charset=utf-8'
-                })
-              });
+            caches.open(CACHE_NAME).then((cache) => {
+              cache.put(`${SCOPE_PATH}/index.html`, responseToCache);
             });
           }
-          
-          // Для шрифтов и других ресурсов тихо возвращаем ошибку
-          throw error;
+          return response;
+        })
+        .catch(() =>
+          caches.match(`${SCOPE_PATH}/index.html`).then((cached) =>
+            cached ||
+            caches.match(`${SCOPE_PATH}/`).then((rootCached) =>
+              rootCached ||
+              new Response('Приложение недоступно офлайн', {
+                status: 503,
+                statusText: 'Service Unavailable',
+                headers: new Headers({ 'Content-Type': 'text/html; charset=utf-8' })
+              })
+            )
+          )
+        )
+    );
+    return;
+  }
+
+  if (isStaticAssetRequest(requestUrl)) {
+    event.respondWith(
+      caches.match(request).then((cachedResponse) => {
+        if (cachedResponse) {
+          return cachedResponse;
+        }
+
+        return fetch(request).then((networkResponse) => {
+          const isCacheable =
+            networkResponse &&
+            (networkResponse.status === 200 || networkResponse.type === 'opaque');
+
+          if (isCacheable) {
+            const responseToCache = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => {
+              cache.put(request, responseToCache);
+            });
+          }
+
+          return networkResponse;
         });
       })
-  );
+    );
+  }
 });
 
 // Обработка сообщений от клиента
-self.addEventListener('message', function(event) {
+self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
   }
-  
-  if (event.data && event.data.type === 'GET_VERSION') {
+
+  if (event.data && event.data.type === 'GET_VERSION' && event.ports?.[0]) {
     event.ports[0].postMessage({ version: CACHE_NAME });
   }
 });
 
-// Синхронизация в фоне (для будущих функций)
-self.addEventListener('sync', function(event) {
+// Синхронизация в фоне
+self.addEventListener('sync', (event) => {
   if (event.tag === 'background-sync') {
-    console.log('Service Worker: Фоновая синхронизация');
-    event.waitUntil(doBackgroundSync());
+    event.waitUntil(Promise.resolve());
   }
 });
 
-function doBackgroundSync() {
-  // Здесь можно добавить логику синхронизации данных
-  return Promise.resolve();
-}
-
-// Push уведомления (для будущих функций)
-self.addEventListener('push', function(event) {
-  console.log('Service Worker: Push уведомление получено');
-  
+// Push уведомления
+self.addEventListener('push', (event) => {
   const options = {
     body: event.data ? event.data.text() : 'Новое уведомление от Трекера отдыха',
-    icon: BASE_PATH + '/icon-192x192.png',
-    badge: BASE_PATH + '/icon-192x192.png',
+    icon: `${SCOPE_PATH}/icon-192x192.png`,
+    badge: `${SCOPE_PATH}/icon-192x192.png`,
     vibrate: [100, 50, 100],
     data: {
       dateOfArrival: Date.now(),
@@ -182,30 +161,24 @@ self.addEventListener('push', function(event) {
       {
         action: 'explore',
         title: 'Открыть приложение',
-        icon: BASE_PATH + '/icon-192x192.png'
+        icon: `${SCOPE_PATH}/icon-192x192.png`
       },
       {
         action: 'close',
         title: 'Закрыть',
-        icon: BASE_PATH + '/icon-192x192.png'
+        icon: `${SCOPE_PATH}/icon-192x192.png`
       }
     ]
   };
 
-  event.waitUntil(
-    self.registration.showNotification('Трекер отдыха', options)
-  );
+  event.waitUntil(self.registration.showNotification('Трекер отдыха', options));
 });
 
 // Обработка кликов по уведомлениям
-self.addEventListener('notificationclick', function(event) {
-  console.log('Service Worker: Клик по уведомлению');
-  
+self.addEventListener('notificationclick', (event) => {
   event.notification.close();
 
-  if (event.action === 'explore') {
-    event.waitUntil(
-      clients.openWindow(BASE_PATH + '/')
-    );
+  if (event.action === 'explore' || !event.action) {
+    event.waitUntil(clients.openWindow(`${SCOPE_PATH}/`));
   }
 });

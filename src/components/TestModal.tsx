@@ -11,13 +11,12 @@ import {
     FormControlLabel,
     Radio,
     FormControl,
-    FormLabel,
     LinearProgress,
-    Chip,
     Alert,
     Divider,
     IconButton
 } from '@mui/material';
+import { alpha } from '@mui/material/styles';
 import { Close, Psychology, NavigateNext, NavigateBefore } from '@mui/icons-material';
 import { TestQuestion, TestAnswer } from '../types';
 import { testQuestions, testInstructions } from '../data/testData';
@@ -29,6 +28,15 @@ interface TestModalProps {
     onComplete: (answers: TestAnswer[]) => void;
     showWarning?: boolean;
 }
+
+const SCORE_OPTIONS: Array<{ score: number; label: string }> = [
+    { score: 0, label: 'Никогда / почти никогда' },
+    { score: 1, label: 'Редко (1-2 раза)' },
+    { score: 2, label: 'Иногда (3-4 раза)' },
+    { score: 3, label: 'Часто' },
+    { score: 4, label: 'Очень часто' },
+    { score: 5, label: 'Постоянно' }
+];
 
 const TestModal: React.FC<TestModalProps> = ({ open, onClose, onComplete, showWarning = true }) => {
     const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
@@ -246,48 +254,140 @@ const TestModal: React.FC<TestModalProps> = ({ open, onClose, onComplete, showWa
             <DialogContent sx={{ pt: 0 }}>
                 {currentQuestion && (
                     <Box>
-                        <Chip 
-                            label={currentQuestion.blockName}
-                            variant="outlined"
-                            size="small"
-                            sx={{ mb: 2 }}
-                        />
-                        
-                        <FormControl component="fieldset" fullWidth>
-                            <FormLabel component="legend" sx={{ mb: 2 }}>
-                                <Typography variant="body1" sx={{ fontWeight: 500 }}>
-                                    {currentQuestion.text}
-                                </Typography>
-                            </FormLabel>
-                            
-                            <RadioGroup
-                                value={getCurrentAnswer()?.toString() || ''}
-                                onChange={(e) => handleAnswerChange(currentQuestion.id, parseInt(e.target.value))}
+                        <Box
+                            sx={(theme) => ({
+                                p: { xs: 1.75, sm: 2.25 },
+                                mb: 2,
+                                borderRadius: 2.5,
+                                bgcolor: alpha(
+                                    theme.palette.primary.main,
+                                    theme.palette.mode === 'dark' ? 0.14 : 0.08
+                                ),
+                                border: '1px solid',
+                                borderColor: alpha(
+                                    theme.palette.primary.main,
+                                    theme.palette.mode === 'dark' ? 0.3 : 0.2
+                                ),
+                                borderLeft: `4px solid ${theme.palette.primary.main}`
+                            })}
+                        >
+                            <Typography
+                                variant="caption"
+                                sx={{
+                                    display: 'block',
+                                    mb: 0.5,
+                                    color: 'primary.main',
+                                    fontWeight: 600,
+                                    textTransform: 'uppercase',
+                                    letterSpacing: '0.04em'
+                                }}
                             >
-                                {[0, 1, 2, 3, 4, 5].map((score) => (
-                                    <FormControlLabel
-                                        key={score}
-                                        value={score.toString()}
-                                        control={<Radio />}
-                                        label={
-                                            <Typography variant="body2">
-                                                <strong>{score}</strong> - {
-                                                    score === 0 ? 'Никогда / почти никогда' :
-                                                    score === 1 ? 'Редко (1-2 раза)' :
-                                                    score === 2 ? 'Иногда (3-4 раза)' :
-                                                    score === 3 ? 'Часто' :
-                                                    score === 4 ? 'Очень часто' :
-                                                    'Постоянно'
-                                                }
-                                            </Typography>
-                                        }
-                                        sx={{
-                                            '& .MuiFormControlLabel-label': {
-                                                fontSize: '0.875rem'
+                                Как часто за последние 2 недели
+                            </Typography>
+                            <Typography
+                                id="test-question-label"
+                                variant="h6"
+                                component="h3"
+                                sx={{
+                                    fontWeight: 700,
+                                    lineHeight: 1.35,
+                                    color: 'text.primary',
+                                    fontSize: { xs: '1.1rem', sm: '1.25rem' }
+                                }}
+                            >
+                                {currentQuestion.text}
+                            </Typography>
+                        </Box>
+
+                        <FormControl component="fieldset" fullWidth>
+                            <RadioGroup
+                                aria-labelledby="test-question-label"
+                                value={getCurrentAnswer()?.toString() || ''}
+                                onChange={(e) => handleAnswerChange(currentQuestion.id, parseInt(e.target.value, 10))}
+                                sx={{ gap: 0.75 }}
+                            >
+                                {SCORE_OPTIONS.map(({ score, label }) => {
+                                    const isSelected = getCurrentAnswer() === score;
+
+                                    return (
+                                        <FormControlLabel
+                                            key={score}
+                                            value={score.toString()}
+                                            control={<Radio size="small" sx={{ p: 0.75 }} />}
+                                            label={
+                                                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25 }}>
+                                                    <Box
+                                                        component="span"
+                                                        sx={(theme) => ({
+                                                            display: 'inline-flex',
+                                                            alignItems: 'center',
+                                                            justifyContent: 'center',
+                                                            width: 24,
+                                                            height: 24,
+                                                            borderRadius: 1.5,
+                                                            fontSize: '0.8rem',
+                                                            fontWeight: 700,
+                                                            flexShrink: 0,
+                                                            bgcolor: isSelected
+                                                                ? theme.palette.primary.main
+                                                                : alpha(
+                                                                    theme.palette.text.primary,
+                                                                    theme.palette.mode === 'dark' ? 0.12 : 0.08
+                                                                ),
+                                                            color: isSelected
+                                                                ? theme.palette.primary.contrastText
+                                                                : theme.palette.text.secondary,
+                                                            transition: 'background-color 0.15s ease, color 0.15s ease'
+                                                        })}
+                                                    >
+                                                        {score}
+                                                    </Box>
+                                                    <Typography
+                                                        variant="body2"
+                                                        sx={{
+                                                            fontWeight: isSelected ? 600 : 400,
+                                                            color: isSelected ? 'text.primary' : 'text.secondary'
+                                                        }}
+                                                    >
+                                                        {label}
+                                                    </Typography>
+                                                </Box>
                                             }
-                                        }}
-                                    />
-                                ))}
+                                            sx={(theme) => ({
+                                                m: 0,
+                                                px: 1.25,
+                                                py: 0.5,
+                                                width: '100%',
+                                                borderRadius: 2,
+                                                border: '1px solid',
+                                                borderColor: isSelected
+                                                    ? theme.palette.primary.main
+                                                    : theme.palette.divider,
+                                                bgcolor: isSelected
+                                                    ? alpha(
+                                                        theme.palette.primary.main,
+                                                        theme.palette.mode === 'dark' ? 0.16 : 0.08
+                                                    )
+                                                    : 'transparent',
+                                                transition: 'background-color 0.15s ease, border-color 0.15s ease',
+                                                '&:hover': {
+                                                    bgcolor: isSelected
+                                                        ? alpha(
+                                                            theme.palette.primary.main,
+                                                            theme.palette.mode === 'dark' ? 0.2 : 0.12
+                                                        )
+                                                        : theme.palette.action.hover,
+                                                    borderColor: isSelected
+                                                        ? theme.palette.primary.main
+                                                        : alpha(theme.palette.primary.main, 0.4)
+                                                },
+                                                '& .MuiFormControlLabel-label': {
+                                                    width: '100%'
+                                                }
+                                            })}
+                                        />
+                                    );
+                                })}
                             </RadioGroup>
                         </FormControl>
                     </Box>

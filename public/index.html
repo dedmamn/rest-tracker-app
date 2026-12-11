@@ -106,7 +106,7 @@
             !window.location.hostname.includes('localhost') &&
             !window.location.hostname.includes('127.0.0.1')) {
             window.addEventListener('load', function() {
-                navigator.serviceWorker.register('/rest-tracker-app/service-worker.js')
+                navigator.serviceWorker.register('%PUBLIC_URL%/service-worker.js')
                     .then(function(registration) {
                         console.log('SW registered: ', registration);
                     })

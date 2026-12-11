@@ -6,13 +6,12 @@ import {
     Grid,
     Card,
     CardContent,
-    LinearProgress,
     Avatar,
-    Button,
     IconButton
 } from '@mui/material';
 import { Add, TrendingUp, Today, Assignment, Psychology } from '@mui/icons-material';
 import { Activity, Settings as SettingsType, TestResult } from '../types';
+import { isActivityScheduledForDate, toggleActivityCompletionToday } from '../utils/helpers';
 import ActivityCard from '../components/ActivityCard';
 import ActivityForm from '../components/ActivityForm';
 
@@ -24,56 +23,43 @@ interface HomeProps {
     testHistory?: TestResult[];
 }
 
-const Home: React.FC<HomeProps> = ({ 
-    activities, 
-    setActivities, 
-    settings, 
+const Home: React.FC<HomeProps> = ({
+    activities,
+    setActivities,
+    settings,
     onOpenTest,
     testHistory = []
 }) => {
     const [isFormOpen, setIsFormOpen] = useState(false);
+    const [editingActivity, setEditingActivity] = useState<Activity | undefined>();
 
     const handleCompleteActivity = (activityId: string) => {
-        setActivities(prev => prev.map(activity => {
-            if (activity.id !== activityId) return activity;
-            
-            const today = new Date();
-            const isCompletedToday = activity.completedDates.some(date => {
-                const completedDate = new Date(date);
-                return completedDate.toDateString() === today.toDateString();
-            });
-            
-            if (isCompletedToday) {
-                // Remove today's completion
-                return {
-                    ...activity,
-                    completedDates: activity.completedDates.filter(date => {
-                        const completedDate = new Date(date);
-                        return completedDate.toDateString() !== today.toDateString();
-                    })
-                };
-            } else {
-                // Add today's completion
-                return {
-                    ...activity,
-                    completedDates: [...activity.completedDates, today]
-                };
-            }
-        }));
+        setActivities(prev => toggleActivityCompletionToday(prev, activityId));
     };
 
-    const handleEditActivity = (updatedActivity: Activity) => {
-        setActivities(prev => prev.map(activity => 
-            activity.id === updatedActivity.id ? updatedActivity : activity
-        ));
+    const handleEditActivity = (activity: Activity) => {
+        setEditingActivity(activity);
+        setIsFormOpen(true);
     };
 
     const handleDeleteActivity = (activityId: string) => {
         setActivities(prev => prev.filter(activity => activity.id !== activityId));
     };
 
-    const handleAddActivity = (newActivity: Activity) => {
-        setActivities(prev => [...prev, newActivity]);
+    const handleSubmitActivity = (submittedActivity: Activity) => {
+        if (editingActivity) {
+            setActivities(prev => prev.map(activity =>
+                activity.id === editingActivity.id ? submittedActivity : activity
+            ));
+        } else {
+            setActivities(prev => [...prev, submittedActivity]);
+        }
+        setEditingActivity(undefined);
+    };
+
+    const handleCloseForm = () => {
+        setIsFormOpen(false);
+        setEditingActivity(undefined);
     };
 
     // Статистика для дашборда
@@ -113,18 +99,10 @@ const Home: React.FC<HomeProps> = ({
 
     const stats = getStats();
     const activeActivities = activities.filter(activity => activity.isActive);
-    const todaysActivities = activeActivities.filter(activity => {
-        if (!activity.recurrence) return false;
-        
-        const today = new Date().getDay();
-        
-        if (activity.recurrence.frequency === 'daily') return true;
-        if (activity.recurrence.frequency === 'weekly') {
-            return activity.recurrence.daysOfWeek?.includes(today) || false;
-        }
-        
-        return false;
-    });
+    const now = new Date();
+    const todaysActivities = activeActivities.filter(activity =>
+        isActivityScheduledForDate(activity, now)
+    );
 
     const getGreeting = () => {
         const hour = new Date().getHours();
@@ -134,8 +112,8 @@ const Home: React.FC<HomeProps> = ({
     };
 
     return (
-        <Box sx={{ 
-            p: 2, 
+        <Box sx={{
+            p: 2,
             pb: 10,
             width: '100%',
             maxWidth: '100%',
@@ -145,9 +123,9 @@ const Home: React.FC<HomeProps> = ({
         }}>
             {/* Приветствие с кнопкой теста */}
             <Box sx={{ mb: 3, width: '100%', textAlign: 'center' }}>
-                <Box sx={{ 
-                    display: 'flex', 
-                    justifyContent: 'space-between', 
+                <Box sx={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
                     alignItems: 'flex-start',
                     mb: 1
                 }}>
@@ -159,12 +137,12 @@ const Home: React.FC<HomeProps> = ({
                             Время позаботиться о своем отдыхе
                         </Typography>
                     </Box>
-                    
+
                     {onOpenTest && (
                         <Box sx={{ ml: 2, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                            <IconButton 
+                            <IconButton
                                 onClick={onOpenTest}
-                                sx={{ 
+                                sx={{
                                     bgcolor: 'primary.main',
                                     color: 'white',
                                     '&:hover': {
@@ -177,7 +155,7 @@ const Home: React.FC<HomeProps> = ({
                                 <Psychology />
                             </IconButton>
                             <Typography variant="caption" color="text.secondary" sx={{ textAlign: 'center' }}>
-                                Пройти<br/>тест
+                                Пройти<br />тест
                             </Typography>
                             {testHistory.length > 0 && (
                                 <Typography variant="caption" color="primary" sx={{ mt: 0.5 }}>
@@ -190,17 +168,17 @@ const Home: React.FC<HomeProps> = ({
             </Box>
 
             {/* Статистика */}
-            <Box sx={{ 
-                mb: 3, 
-                width: '100%', 
-                display: 'flex', 
+            <Box sx={{
+                mb: 3,
+                width: '100%',
+                display: 'flex',
                 justifyContent: 'center',
                 gap: 2,
                 flexWrap: 'wrap'
             }}>
-                <Card sx={{ 
-                    textAlign: 'center', 
-                    py: 1, 
+                <Card sx={{
+                    textAlign: 'center',
+                    py: 1,
                     flex: '1 1 calc(33.333% - 16px)',
                     minWidth: '100px',
                     maxWidth: '120px'
@@ -217,10 +195,10 @@ const Home: React.FC<HomeProps> = ({
                         </Typography>
                     </CardContent>
                 </Card>
-                
-                <Card sx={{ 
-                    textAlign: 'center', 
-                    py: 1, 
+
+                <Card sx={{
+                    textAlign: 'center',
+                    py: 1,
                     flex: '1 1 calc(33.333% - 16px)',
                     minWidth: '100px',
                     maxWidth: '120px'
@@ -237,10 +215,10 @@ const Home: React.FC<HomeProps> = ({
                         </Typography>
                     </CardContent>
                 </Card>
-                
-                <Card sx={{ 
-                    textAlign: 'center', 
-                    py: 1, 
+
+                <Card sx={{
+                    textAlign: 'center',
+                    py: 1,
                     flex: '1 1 calc(33.333% - 16px)',
                     minWidth: '100px',
                     maxWidth: '120px'
@@ -266,9 +244,9 @@ const Home: React.FC<HomeProps> = ({
                         Запланировано на сегодня
                     </Typography>
                     <Grid container spacing={2}>
-                        {todaysActivities.slice(0, 2).map(activity => (
+                        {todaysActivities.map(activity => (
                             <Grid item xs={12} key={activity.id}>
-                                <ActivityCard 
+                                <ActivityCard
                                     activity={activity}
                                     onComplete={handleCompleteActivity}
                                     onEdit={handleEditActivity}
@@ -287,9 +265,9 @@ const Home: React.FC<HomeProps> = ({
                         Ваши активности
                     </Typography>
                     <Grid container spacing={2}>
-                        {activeActivities.slice(0, 3).map(activity => (
+                        {activeActivities.slice(0, 5).map(activity => (
                             <Grid item xs={12} key={activity.id}>
-                                <ActivityCard 
+                                <ActivityCard
                                     activity={activity}
                                     onComplete={handleCompleteActivity}
                                     onEdit={handleEditActivity}
@@ -303,11 +281,11 @@ const Home: React.FC<HomeProps> = ({
 
             {/* Пустое состояние */}
             {activeActivities.length === 0 && (
-                <Card sx={{ 
-                    textAlign: 'center', 
-                    py: 6, 
-                    mt: 4, 
-                    width: '100%', 
+                <Card sx={{
+                    textAlign: 'center',
+                    py: 6,
+                    mt: 4,
+                    width: '100%',
                     maxWidth: '400px',
                     mx: 'auto'
                 }}>
@@ -326,10 +304,13 @@ const Home: React.FC<HomeProps> = ({
             <Fab
                 color="primary"
                 aria-label="add"
-                onClick={() => setIsFormOpen(true)}
+                onClick={() => {
+                    setEditingActivity(undefined);
+                    setIsFormOpen(true);
+                }}
                 sx={{
                     position: 'fixed',
-                    bottom: 90, // Над нижней навигацией
+                    bottom: 90,
                     right: 16,
                     zIndex: 1000
                 }}
@@ -337,11 +318,13 @@ const Home: React.FC<HomeProps> = ({
                 <Add />
             </Fab>
 
-            {/* Форма создания активности */}
-            <ActivityForm 
+            {/* Форма создания/редактирования активности */}
+            <ActivityForm
                 open={isFormOpen}
-                onClose={() => setIsFormOpen(false)}
-                onSubmit={handleAddActivity}
+                onClose={handleCloseForm}
+                onSubmit={handleSubmitActivity}
+                editActivity={editingActivity}
+                defaultDuration={settings.defaultActivityDuration}
             />
         </Box>
     );

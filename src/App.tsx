@@ -7,6 +7,7 @@ import Activities from './pages/Activities';
 import Settings from './pages/Settings';
 import Navigation from './components/Navigation';
 import BackupReminder from './components/BackupReminder';
+import OfflineNotification from './components/OfflineNotification';
 import TestModal from './components/TestModal';
 import TestResults from './components/TestResults';
 import FirstTimeTestPopup from './components/FirstTimeTestPopup';
@@ -27,10 +28,8 @@ const App = () => {
         createBackup
     } = useDataManager();
 
-    // Инициализация системы уведомлений
-    const { sendTestNotification, getNotificationStatus, clearNotifications } = useNotifications({ settings });
+    const { getNotificationStatus } = useNotifications({ settings });
 
-    // Инициализация системы тестов
     const {
         isTestModalOpen,
         isResultsModalOpen,
@@ -44,43 +43,39 @@ const App = () => {
         completeTest,
         markFirstTestCompleted,
         addRecommendedActivities
-    } = useTestManager({ settings, setSettings, addActivity });
+    } = useTestManager({ settings, setSettings, activities, addActivity });
 
     const theme = createTheme({
         palette: {
             mode: settings.theme,
             primary: {
-                main: '#4CAF50',
+                main: '#4CAF50'
             },
             secondary: {
-                main: '#2196F3',
-            },
+                main: '#2196F3'
+            }
         },
         typography: {
-            fontFamily: '"Roboto", "Helvetica", "Arial", sans-serif',
+            fontFamily: '"Roboto", "Helvetica", "Arial", sans-serif'
         },
         components: {
             MuiCard: {
                 styleOverrides: {
                     root: {
                         borderRadius: 12,
-                        boxShadow: '0 2px 8px rgba(0,0,0,0.1)',
-                    },
-                },
-            },
-        },
+                        boxShadow: '0 2px 8px rgba(0,0,0,0.1)'
+                    }
+                }
+            }
+        }
     });
 
-    // Тестирование localStorage при запуске (только в development)
+    // Отладочная проверка localStorage при запуске в development
     useEffect(() => {
         if (process.env.NODE_ENV === 'development') {
-            console.log('🔧 Запуск тестов localStorage...');
             testLocalStorage();
             debugLocalStorage();
-            
-            // Проверка статуса уведомлений
-            const notificationStatus = getNotificationStatus();
-            console.log('🔔 Статус уведомлений:', notificationStatus);
+            console.log('🔔 Статус уведомлений:', getNotificationStatus());
         }
     }, [getNotificationStatus]);
 
@@ -91,8 +86,7 @@ const App = () => {
             const color = settings.theme === 'dark' ? '#121212' : '#4CAF50';
             metaThemeColor.setAttribute('content', color);
         }
-        
-        // Добавляем data-attribute для CSS селекторов
+
         document.documentElement.setAttribute('data-mui-color-scheme', settings.theme);
     }, [settings.theme]);
 
@@ -109,16 +103,21 @@ const App = () => {
         markFirstTestCompleted();
     };
 
+    const routerBasename = process.env.NODE_ENV === 'production'
+        ? (process.env.PUBLIC_URL !== undefined ? process.env.PUBLIC_URL : '/rest-tracker-app')
+        : '';
+
     return (
         <ThemeProvider theme={theme}>
             <CssBaseline />
-            <Router basename={process.env.NODE_ENV === 'production' ? "/rest-tracker-app" : ""}>
-                <Box sx={{ 
+            <Router basename={routerBasename}>
+                <Box sx={{
                     minHeight: '100vh',
                     backgroundColor: theme.palette.background.default,
-                    paddingBottom: '80px' // место для нижней навигации
+                    paddingBottom: '80px'
                 }}>
-                    <BackupReminder 
+                    <OfflineNotification />
+                    <BackupReminder
                         onCreateBackup={handleCreateBackup}
                         activitiesCount={activities.length}
                     />
@@ -131,43 +130,32 @@ const App = () => {
                         width: '100%'
                     }}>
                         <Routes>
-                            <Route 
-                                path="/" 
+                            <Route
+                                path="/"
                                 element={
-                                    <Home 
-                                        activities={activities} 
-                                        setActivities={setActivities}
-                                        settings={settings}
-                                        onOpenTest={openTestModal}
-                                        testHistory={testHistory}
-                                    />
-                                } 
-                            />
-                            <Route 
-                                path="/rest-tracker-app" 
-                                element={
-                                    <Home 
-                                        activities={activities} 
-                                        setActivities={setActivities}
-                                        settings={settings}
-                                        onOpenTest={openTestModal}
-                                        testHistory={testHistory}
-                                    />
-                                } 
-                            />
-                            <Route 
-                                path="/activities" 
-                                element={
-                                    <Activities 
+                                    <Home
                                         activities={activities}
                                         setActivities={setActivities}
+                                        settings={settings}
+                                        onOpenTest={openTestModal}
+                                        testHistory={testHistory}
                                     />
-                                } 
+                                }
                             />
-                            <Route 
-                                path="/settings" 
+                            <Route
+                                path="/activities"
                                 element={
-                                    <Settings 
+                                    <Activities
+                                        activities={activities}
+                                        setActivities={setActivities}
+                                        defaultDuration={settings.defaultActivityDuration}
+                                    />
+                                }
+                            />
+                            <Route
+                                path="/settings"
+                                element={
+                                    <Settings
                                         settings={settings}
                                         setSettings={setSettings}
                                         activities={activities}
@@ -176,27 +164,38 @@ const App = () => {
                                         onOpenTest={openTestModal}
                                         onOpenTestResult={openResultsModal}
                                     />
-                                } 
+                                }
+                            />
+                            <Route
+                                path="*"
+                                element={
+                                    <Home
+                                        activities={activities}
+                                        setActivities={setActivities}
+                                        settings={settings}
+                                        onOpenTest={openTestModal}
+                                        testHistory={testHistory}
+                                    />
+                                }
                             />
                         </Routes>
                     </Container>
                     <Navigation />
-                    
-                    {/* Модальные окна тестов */}
-                    <FirstTimeTestPopup 
+
+                    <FirstTimeTestPopup
                         open={shouldShowFirstTimePopup}
                         onStartTest={handleStartFirstTest}
                         onSkip={handleSkipFirstTest}
                     />
-                    
-                    <TestModal 
+
+                    <TestModal
                         open={isTestModalOpen}
                         onClose={closeTestModal}
                         onComplete={completeTest}
                     />
-                    
+
                     {currentTestResult && (
-                        <TestResults 
+                        <TestResults
                             open={isResultsModalOpen}
                             onClose={closeResultsModal}
                             testResult={currentTestResult}
